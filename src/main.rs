@@ -42,6 +42,12 @@ enum Command {
     /// List saved snapshots.
     Snapshots,
 
+    /// Show a combined timeline of snapshots and work sessions.
+    History {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+
     /// Compare a saved snapshot against current configurations.
     Diff { snapshot: String },
 
@@ -527,6 +533,94 @@ fn list_snapshots() -> Result<()> {
 
         println!();
     }
+
+    Ok(())
+}
+
+fn sort_history_events(events: &mut [(DateTime<Utc>, String, String)]) {
+    events.sort_by(|a, b| b.0.cmp(&a.0));
+}
+
+fn history(limit: usize) -> Result<()> {
+    let state = load_state()?;
+    let mut events: Vec<(DateTime<Utc>, String, String)> = Vec::new();
+
+    // Completed configuration work sessions.
+    for session in &state.sessions {
+        events.push((
+            session.ended_at.clone(),
+            "WORK SESSION".to_string(),
+            format!("{} | {}", session.name, format_duration(session.seconds)),
+        ));
+    }
+
+    // Snapshot creation events.
+    let root = snapshots_dir()?;
+
+    if root.is_dir() {
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+
+            let manifest_path = entry.path().join("manifest.json");
+
+            if !manifest_path.is_file() {
+                continue;
+            }
+
+            let contents = fs::read_to_string(&manifest_path)
+                .with_context(|| format!("Could not read {}", manifest_path.display()))?;
+
+            let manifest: SnapshotManifest = serde_json::from_str(&contents)
+                .with_context(|| format!("Invalid manifest: {}", manifest_path.display()))?;
+
+            let names = manifest
+                .entries
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            let detail = if names.is_empty() {
+                format!("{} | 0 configurations", manifest.id)
+            } else {
+                format!(
+                    "{} | {} configuration(s): {}",
+                    manifest.id,
+                    manifest.entries.len(),
+                    names
+                )
+            };
+
+            events.push((manifest.created_at, "SNAPSHOT".to_string(), detail));
+        }
+    }
+
+    sort_history_events(&mut events);
+
+    println!("DotPilot History");
+    println!("================");
+    println!();
+
+    if events.is_empty() {
+        println!("No activity recorded yet.");
+        println!("Create a snapshot or complete a work session to get started.");
+        return Ok(());
+    }
+
+    let total = events.len();
+
+    for (timestamp, kind, detail) in events.iter().take(limit) {
+        println!("{}", timestamp.to_rfc3339());
+        println!("  {kind}");
+        println!("  {detail}");
+        println!();
+    }
+
+    println!("Showing {} of {} events.", total.min(limit), total);
 
     Ok(())
 }
@@ -1409,6 +1503,27 @@ mod diff_tests {
 
         fs::remove_dir_all(&root).unwrap();
     }
+
+    #[test]
+    fn history_events_are_sorted_newest_first() {
+        let older = DateTime::parse_from_rfc3339("2026-12-29T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let newer = DateTime::parse_from_rfc3339("2026-12-30T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let mut events = vec![
+            (older, "SNAPSHOT".to_string(), "older".to_string()),
+            (newer, "WORK SESSION".to_string(), "newer".to_string()),
+        ];
+
+        sort_history_events(&mut events);
+
+        assert_eq!(events[0].2, "newer");
+        assert_eq!(events[1].2, "older");
+    }
 }
 
 fn diagnose_path(path: &Path) -> std::result::Result<(), String> {
@@ -1499,6 +1614,7 @@ fn main() -> Result<()> {
         Command::Doctor => doctor(),
         Command::Snapshot => create_snapshot(),
         Command::Snapshots => list_snapshots(),
+        Command::History { limit } => history(limit),
         Command::Diff { snapshot } => diff_snapshot(&snapshot),
         Command::Restore { snapshot, yes } => restore_snapshot(&snapshot, yes),
         Command::Time { command } => match command {
