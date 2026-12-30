@@ -488,3 +488,14 @@ cargo test
 ## License
 
 DotPilot is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+
+## Configuration diagnostics
+
+Run the read-only Doctor command to inspect tracked configuration paths:
+
+    dotpilot doctor
+
+Doctor checks tracked files and directories for missing or inaccessible
+paths, broken symlinks, and unsupported filesystem objects. It reports
+healthy paths and issues in a summary. It does not modify or repair
+configurations.
