@@ -1,45 +1,437 @@
 # DotPilot
 
-A lightweight, Rust-powered dotfiles companion for Linux.
+**A lightweight, local-first dotfiles companion for Linux.**
 
-DotPilot helps you register configuration files and directories,
-track time spent working on them, and eventually manage snapshots,
-diffs and safe restoration.
+DotPilot is a command-line utility written in Rust that helps you keep track of your configuration files and the time you spend working on them.
 
-## Current features
+Your dotfiles shape your Linux environment. They contain your shell configuration, terminal preferences, window manager settings, desktop customizations and much more.
 
-- Local initialization
-- Dotfile and configuration path registration
-- Tracked-path status
-- Persistent, explicit time tracking
-- Per-configuration time reports
+DotPilot aims to make working with these configurations easier without introducing a heavyweight application, background service or unnecessary complexity.
 
-## Build
+> Small binary. Local data. Explicit control.
+
+---
+
+## Table of Contents
+
+- [Why DotPilot?](#why-dotpilot)
+- [Design Philosophy](#design-philosophy)
+- [Current Features](#current-features)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Getting Started](#getting-started)
+- [Command Reference](#command-reference)
+- [Time Tracking](#time-tracking)
+- [Data Storage](#data-storage)
+- [Privacy](#privacy)
+- [Development](#development)
+- [Roadmap](#roadmap)
+- [Project Status](#project-status)
+- [Contributing](#contributing)
+
+---
+
+## Why DotPilot?
+
+Linux users frequently modify configuration files across multiple directories.
+
+Examples include:
+
+- `~/.config/waybar`
+- `~/.config/hypr`
+- `~/.config/kitty`
+- `~/.config/alacritty`
+- `~/.bashrc`
+- `~/.zshrc`
+
+As a configuration setup grows, it can become difficult to keep track of individual configurations and understand how much time goes into maintaining them.
+
+DotPilot provides a simple starting point:
+
+1. Register the configurations you care about.
+2. Check which registered paths are available.
+3. Start a timer when you begin working on a configuration.
+4. Stop the timer when you're finished.
+5. Review your accumulated working time.
+
+DotPilot is intended to be a small companion to your existing Linux workflow, not a replacement for Git or your editor.
+
+---
+
+## Design Philosophy
+
+DotPilot follows a few core principles.
+
+### 1. Lightweight by default
+
+- Written in Rust.
+- Native command-line interface.
+- No Electron or browser runtime.
+- No background daemon.
+- No continuously running filesystem monitor.
+- No unnecessary database infrastructure.
+
+### 2. Local-first
+
+Application state is stored on the user's machine.
+
+Normal DotPilot commands do not require an internet connection.
+
+### 3. Explicit user control
+
+DotPilot does not silently monitor editing activity.
+
+Time tracking starts and stops only when requested by the user.
+
+### 4. Simplicity over complexity
+
+The project prioritizes straightforward commands, readable implementation and minimal dependencies.
+
+### 5. Safety
+
+Future configuration-management operations will prioritize backups and explicit confirmation before changing existing files.
+
+---
+
+## Current Features
+
+The initial implementation includes:
+
+| Feature | Status |
+|---|---|
+| Local initialization | Implemented |
+| Configuration registration | Implemented |
+| Custom configuration names | Implemented |
+| Tracked configuration status | Implemented |
+| Persistent time tracking | Implemented |
+| Per-configuration time reports | Implemented |
+| Configuration snapshots | Planned |
+| Snapshot comparison | Planned |
+| Safe restoration | Planned |
+
+---
+
+## Requirements
+
+- Linux
+- Rust toolchain
+- Cargo
+
+The project is developed with lightweight Linux environments in mind and is particularly suitable for systems where minimizing background resource usage matters.
+
+---
+
+## Installation
+
+### Build from source
+
+Clone the repository:
+
+```bash
+git clone https://github.com/hardev-sage/dotpilot.git
+cd dotpilot
+```
+
+Build the optimized release executable:
 
 ```bash
 cargo build --release
 ```
 
-## Usage
+The executable will be available at:
+
+```text
+target/release/dotpilot
+```
+
+### Install using Cargo
+
+Alternatively, install DotPilot into Cargo's binary directory:
+
+```bash
+cargo install --path .
+```
+
+Make sure `~/.cargo/bin` is included in your `PATH`.
+
+Verify the installation:
+
+```bash
+dotpilot --version
+dotpilot --help
+```
+
+---
+
+## Getting Started
+
+### 1. Initialize DotPilot
 
 ```bash
 dotpilot init
-dotpilot track ~/.config/waybar
-dotpilot status
+```
 
+This creates the local application data directory and initializes its state file if it does not already exist.
+
+### 2. Register a configuration
+
+```bash
+dotpilot track ~/.config/waybar
+```
+
+DotPilot resolves the supplied path and registers it under its directory name.
+
+You can also specify a custom name:
+
+```bash
+dotpilot track ~/.config/kitty --name terminal
+```
+
+### 3. View registered configurations
+
+```bash
+dotpilot status
+```
+
+The status command displays registered configuration names, their paths and whether those paths currently exist.
+
+### 4. Start working-time tracking
+
+```bash
 dotpilot time start waybar
+```
+
+### 5. Stop tracking
+
+```bash
 dotpilot time stop
+```
+
+### 6. View your time report
+
+```bash
 dotpilot time report
 ```
 
-## Data storage
+---
 
-DotPilot stores its state locally under:
+## Command Reference
 
-`~/.local/share/dotpilot/state.json`
+### General commands
 
-No daemon, telemetry, or background filesystem monitoring.
+| Command | Description |
+|---|---|
+| `dotpilot --help` | Display available commands |
+| `dotpilot --version` | Display the installed version |
+| `dotpilot init` | Initialize local application storage |
+| `dotpilot track <path>` | Register a configuration path |
+| `dotpilot track <path> --name <name>` | Register using a custom name |
+| `dotpilot status` | Display tracked configurations |
 
-## Project status
+### Time-tracking commands
 
-Early development: v0.1.0.
+| Command | Description |
+|---|---|
+| `dotpilot time start <name>` | Start a tracking session |
+| `dotpilot time stop` | Stop the active session |
+| `dotpilot time report` | Display accumulated tracked time |
+
+Only one timer can be active at a time.
+
+A configuration must be registered before its timer can be started.
+
+---
+
+## Time Tracking
+
+Time tracking is one of DotPilot's defining features.
+
+Rather than attempting to detect editing activity or monitor applications, DotPilot uses explicit sessions.
+
+A typical workflow looks like this:
+
+```text
+Start working on Waybar
+        |
+        v
+dotpilot time start waybar
+        |
+        v
+Work on configuration files
+        |
+        v
+dotpilot time stop
+        |
+        v
+Session saved locally
+        |
+        v
+dotpilot time report
+```
+
+Each completed session records:
+
+- Configuration name
+- Session start timestamp
+- Session end timestamp
+- Session duration in seconds
+
+The timer state is persisted locally, allowing a session to continue across separate terminal invocations.
+
+The current implementation measures elapsed wall-clock time between the start and stop commands. It does not claim to measure active keyboard or editing time.
+
+---
+
+## Data Storage
+
+DotPilot stores application data in:
+
+```text
+~/.local/share/dotpilot/
+```
+
+The current state file is:
+
+```text
+~/.local/share/dotpilot/state.json
+```
+
+The state is stored as human-readable JSON.
+
+This includes registered configuration paths, completed tracking sessions and any currently active session.
+
+The data directory is separate from the user's actual configuration directories.
+
+Removing DotPilot's application data does not form part of normal operation and should only be done after backing up any tracking history you want to preserve.
+
+---
+
+## Privacy
+
+DotPilot is designed to operate locally.
+
+Current privacy characteristics:
+
+- No telemetry.
+- No analytics collection.
+- No account requirement.
+- No automatic uploads.
+- No background activity monitoring.
+- No automatic modification of registered configurations.
+
+Normal commands operate on local application state and explicitly supplied configuration paths.
+
+The GitHub repository is used for source-code distribution and development, not as a destination for personal configuration data.
+
+---
+
+## Development
+
+### Clone the repository
+
+```bash
+git clone https://github.com/hardev-sage/dotpilot.git
+cd dotpilot
+```
+
+### Check compilation
+
+```bash
+cargo check
+```
+
+### Format the code
+
+```bash
+cargo fmt
+```
+
+### Run tests
+
+```bash
+cargo test
+```
+
+### Build a release binary
+
+```bash
+cargo build --release
+```
+
+### Run directly during development
+
+```bash
+cargo run -- --help
+```
+
+The project currently uses a small Rust dependency set:
+
+- `clap` for command-line argument parsing.
+- `serde` for serialization and deserialization.
+- `serde_json` for local JSON storage.
+- `anyhow` for error handling.
+- `chrono` for timestamps.
+- `dirs` for locating application data directories.
+
+---
+
+## Roadmap
+
+DotPilot is being developed incrementally.
+
+### Configuration management
+
+- [ ] Snapshot registered configurations.
+- [ ] List existing snapshots.
+- [ ] Compare current configurations against snapshots.
+- [ ] Restore a selected snapshot.
+- [ ] Create safety backups before restoration.
+
+### Time tracking improvements
+
+- [ ] Session history.
+- [ ] Daily and weekly reports.
+- [ ] Per-configuration statistics.
+- [ ] Better handling and recovery of interrupted sessions.
+- [ ] Export time reports.
+
+### Developer experience
+
+- [ ] Improved command output.
+- [ ] Shell completion.
+- [ ] Configuration validation.
+- [ ] Expanded automated tests.
+- [ ] Performance benchmarks on low-resource hardware.
+
+Features will be added only when they provide meaningful value without compromising the project's lightweight design.
+
+---
+
+## Project Status
+
+DotPilot is currently in early development.
+
+The initial version focuses on configuration registration, status reporting and persistent time tracking.
+
+Interfaces and internal implementation may evolve as the project develops.
+
+---
+
+## Contributing
+
+Contributions, bug reports and thoughtful suggestions are welcome.
+
+When contributing, please prioritize:
+
+- Small and focused changes.
+- Clear error messages.
+- Reliable local data handling.
+- Minimal dependencies.
+- Tests for new functionality.
+- Compatibility with lightweight Linux systems.
+
+---
+
+## License
+
+A license has not yet been selected. Until one is added to the repository, the project should not be assumed to grant an open-source license.
