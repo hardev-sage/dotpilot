@@ -105,8 +105,8 @@ The initial implementation includes:
 | Tracked configuration status | Implemented |
 | Persistent time tracking | Implemented |
 | Per-configuration time reports | Implemented |
-| Configuration snapshots | Planned |
-| Snapshot comparison | Planned |
+| Configuration snapshots | Implemented |
+| Snapshot comparison | Implemented |
 | Safe restoration | Planned |
 
 ---
@@ -381,9 +381,9 @@ DotPilot is being developed incrementally.
 
 ### Configuration management
 
-- [ ] Snapshot registered configurations.
-- [ ] List existing snapshots.
-- [ ] Compare current configurations against snapshots.
+- [x] Snapshot registered configurations.
+- [x] List existing snapshots.
+- [x] Compare current configurations against snapshots.
 - [ ] Restore a selected snapshot.
 - [ ] Create safety backups before restoration.
 

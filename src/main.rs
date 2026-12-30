@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -38,6 +38,9 @@ enum Command {
 
     /// List saved snapshots.
     Snapshots,
+
+    /// Compare a saved snapshot against current configurations.
+    Diff { snapshot: String },
 
     /// Manage dotfile time tracking.
     Time {
@@ -518,6 +521,497 @@ fn list_snapshots() -> Result<()> {
     Ok(())
 }
 
+// Snapshot comparison is strictly read-only. It never writes to tracked paths.
+fn resolve_snapshot(snapshot: &str) -> Result<PathBuf> {
+    let root = snapshots_dir()?;
+
+    if snapshot == "latest" {
+        if !root.is_dir() {
+            bail!("No snapshots found.");
+        }
+
+        let mut candidates = Vec::new();
+
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+
+            let manifest_path = entry.path().join("manifest.json");
+            if !manifest_path.is_file() {
+                continue;
+            }
+
+            let contents = fs::read_to_string(&manifest_path)?;
+            let manifest: SnapshotManifest = serde_json::from_str(&contents)
+                .with_context(|| format!("Invalid manifest: {}", manifest_path.display()))?;
+
+            candidates.push((manifest.created_at, entry.path()));
+        }
+
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+
+        return candidates
+            .into_iter()
+            .next()
+            .map(|(_, path)| path)
+            .context("No valid snapshots found.");
+    }
+
+    let mut components = Path::new(snapshot).components();
+
+    let valid_id = matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+
+    if !valid_id {
+        bail!("Invalid snapshot ID.");
+    }
+
+    let path = root.join(snapshot);
+
+    if !path.is_dir() || !path.join("manifest.json").is_file() {
+        bail!("Snapshot '{snapshot}' was not found.");
+    }
+
+    Ok(path)
+}
+
+fn collect_tree(root: &Path, relative: &Path, output: &mut BTreeSet<PathBuf>) -> Result<()> {
+    let metadata = fs::symlink_metadata(root)
+        .with_context(|| format!("Could not inspect {}", root.display()))?;
+
+    let file_type = metadata.file_type();
+
+    if relative.as_os_str().is_empty() {
+        if !file_type.is_dir() {
+            output.insert(PathBuf::from("."));
+        }
+    } else {
+        output.insert(relative.to_path_buf());
+    }
+
+    // Never follow symlinks during traversal.
+    if file_type.is_dir() {
+        let mut children = fs::read_dir(root)?.collect::<std::io::Result<Vec<_>>>()?;
+
+        children.sort_by_key(|entry| entry.file_name());
+
+        for child in children {
+            let child_relative = relative.join(child.file_name());
+            collect_tree(&child.path(), &child_relative, output)?;
+        }
+    } else if !file_type.is_file() && !file_type.is_symlink() {
+        bail!("Unsupported special file: {}", root.display());
+    }
+
+    Ok(())
+}
+
+fn entry_path(root: &Path, relative: &Path) -> PathBuf {
+    if relative == Path::new(".") {
+        root.to_path_buf()
+    } else {
+        root.join(relative)
+    }
+}
+
+fn as_text(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+
+    if text.chars().any(|character| {
+        character.is_control() && !matches!(character, '\n' | '\r' | '\t' | '\u{000C}')
+    }) {
+        return None;
+    }
+
+    Some(text)
+}
+
+fn render_file_diff(old_label: &str, new_label: &str, old: &[u8], new: &[u8]) -> String {
+    if old == new {
+        return String::new();
+    }
+
+    match (as_text(old), as_text(new)) {
+        (Some(old_text), Some(new_text)) => similar::TextDiff::from_lines(old_text, new_text)
+            .unified_diff()
+            .header(old_label, new_label)
+            .to_string(),
+        _ => format!("Binary or non-UTF-8 file changed:\n  - {old_label}\n  + {new_label}\n"),
+    }
+}
+
+#[cfg(unix)]
+fn permissions_changed(old: &fs::Metadata, new: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    old.permissions().mode() & 0o7777 != new.permissions().mode() & 0o7777
+}
+
+#[cfg(not(unix))]
+fn permissions_changed(_old: &fs::Metadata, _new: &fs::Metadata) -> bool {
+    false
+}
+
+fn diff_configuration(name: &str, snapshot_root: &Path, current_root: &Path) -> Result<usize> {
+    let mut old_paths = BTreeSet::new();
+    let mut new_paths = BTreeSet::new();
+
+    collect_tree(snapshot_root, Path::new(""), &mut old_paths)
+        .with_context(|| format!("Could not read saved configuration '{name}'"))?;
+
+    collect_tree(current_root, Path::new(""), &mut new_paths)
+        .with_context(|| format!("Could not read current configuration '{name}'"))?;
+
+    let all_paths: BTreeSet<_> = old_paths.union(&new_paths).cloned().collect();
+    let mut changes = 0;
+
+    for relative in all_paths {
+        let old_exists = old_paths.contains(&relative);
+        let new_exists = new_paths.contains(&relative);
+
+        let old_path = entry_path(snapshot_root, &relative);
+        let new_path = entry_path(current_root, &relative);
+
+        let display = if relative == Path::new(".") {
+            name.to_string()
+        } else {
+            format!("{name}/{}", relative.display())
+        };
+
+        if !old_exists {
+            println!("  + ADDED    {display}");
+            changes += 1;
+            continue;
+        }
+
+        if !new_exists {
+            println!("  - REMOVED  {display}");
+            changes += 1;
+            continue;
+        }
+
+        let old_meta = fs::symlink_metadata(&old_path)?;
+        let new_meta = fs::symlink_metadata(&new_path)?;
+
+        let old_type = old_meta.file_type();
+        let new_type = new_meta.file_type();
+
+        if old_type.is_dir() && new_type.is_dir() {
+            if permissions_changed(&old_meta, &new_meta) {
+                println!("  ~ PERMISSIONS {display}");
+                changes += 1;
+            }
+            continue;
+        }
+
+        if old_type.is_symlink() && new_type.is_symlink() {
+            let old_target = fs::read_link(&old_path)?;
+            let new_target = fs::read_link(&new_path)?;
+
+            if old_target != new_target {
+                println!("  ~ SYMLINK  {display}");
+                println!("      snapshot -> {}", old_target.display());
+                println!("      current  -> {}", new_target.display());
+                changes += 1;
+            }
+            continue;
+        }
+
+        if old_type.is_file() && new_type.is_file() {
+            let old_data = fs::read(&old_path)
+                .with_context(|| format!("Could not read {}", old_path.display()))?;
+
+            let new_data = fs::read(&new_path)
+                .with_context(|| format!("Could not read {}", new_path.display()))?;
+
+            let content_changed = old_data != new_data;
+            let mode_changed = permissions_changed(&old_meta, &new_meta);
+
+            if content_changed {
+                println!("  ~ MODIFIED {display}");
+
+                let old_label = format!("snapshot/{display}");
+                let new_label = format!("current/{display}");
+
+                let rendered = render_file_diff(&old_label, &new_label, &old_data, &new_data);
+
+                if rendered.is_empty() {
+                    println!("    Content differs.");
+                } else {
+                    for line in rendered.lines() {
+                        println!("    {line}");
+                    }
+                }
+            }
+
+            if mode_changed {
+                println!("  ~ PERMISSIONS {display}");
+            }
+
+            if content_changed || mode_changed {
+                changes += 1;
+            }
+
+            continue;
+        }
+
+        println!("  ~ TYPE CHANGED {display}");
+        changes += 1;
+    }
+
+    Ok(changes)
+}
+
+fn diff_snapshot(snapshot: &str) -> Result<()> {
+    let snapshot_dir = resolve_snapshot(snapshot)?;
+    let manifest_path = snapshot_dir.join("manifest.json");
+
+    let contents =
+        fs::read_to_string(&manifest_path).context("Could not read snapshot manifest")?;
+
+    let manifest: SnapshotManifest =
+        serde_json::from_str(&contents).context("Snapshot manifest is invalid")?;
+
+    let state = load_state()?;
+
+    println!("DotPilot snapshot comparison");
+    println!("Snapshot: {}", manifest.id);
+    println!("Created:  {}", manifest.created_at.to_rfc3339());
+    println!();
+
+    let mut total_changes = 0;
+    let mut compared = 0;
+
+    for tracked in &state.tracked {
+        let Some(saved) = manifest
+            .entries
+            .iter()
+            .find(|entry| entry.name == tracked.name)
+        else {
+            println!("? {}: Not present in this snapshot", tracked.name);
+            continue;
+        };
+
+        // Reject absolute paths and traversal components in manifest data.
+        let mut components = saved.stored_path.components();
+        let safe_relative =
+            components.all(|component| matches!(component, std::path::Component::Normal(_)));
+
+        if !safe_relative || saved.stored_path.as_os_str().is_empty() {
+            bail!("Unsafe stored path in snapshot entry '{}'", saved.name);
+        }
+
+        let saved_path = snapshot_dir.join(&saved.stored_path);
+
+        if !fs::symlink_metadata(&saved_path).is_ok() {
+            bail!(
+                "Snapshot data is missing for '{}': {}",
+                saved.name,
+                saved_path.display()
+            );
+        }
+
+        if !fs::symlink_metadata(&tracked.path).is_ok() {
+            println!("! {}: Current configuration is missing", tracked.name);
+            total_changes += 1;
+            compared += 1;
+            continue;
+        }
+
+        println!("{}:", tracked.name);
+
+        let changes = diff_configuration(&tracked.name, &saved_path, &tracked.path)?;
+
+        if changes == 0 {
+            println!("  No changes.");
+        }
+
+        total_changes += changes;
+        compared += 1;
+        println!();
+    }
+
+    println!("Configurations compared: {compared}");
+    println!("Changes detected:        {total_changes}");
+
+    if total_changes == 0 {
+        println!("Everything matches this snapshot.");
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temporary_directory() -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+
+        std::env::temp_dir().join(format!("dotpilot-test-{}-{nonce}", std::process::id()))
+    }
+
+    #[test]
+    fn detects_text_changes() {
+        let result = render_file_diff(
+            "snapshot/config",
+            "current/config",
+            b"background=old\n",
+            b"background=new\n",
+        );
+
+        assert!(result.contains("-background=old"));
+        assert!(result.contains("+background=new"));
+    }
+
+    #[test]
+    fn detects_binary_changes() {
+        let result = render_file_diff("snapshot/image", "current/image", &[0, 1, 2], &[0, 1, 3]);
+
+        assert!(result.contains("Binary or non-UTF-8 file changed"));
+    }
+
+    #[test]
+    fn detects_utf8_control_bytes_as_binary() {
+        let result = render_file_diff("snapshot/data", "current/data", &[0, 1, 2], &[0, 1, 3]);
+
+        assert!(result.contains("Binary or non-UTF-8 file changed"));
+    }
+
+    #[test]
+    fn collects_nested_files() {
+        let root = temporary_directory();
+
+        fs::create_dir_all(root.join("nested")).unwrap();
+        fs::write(root.join("root.txt"), "root").unwrap();
+        fs::write(root.join("nested/file.txt"), "nested").unwrap();
+
+        let mut paths = BTreeSet::new();
+        let result = collect_tree(&root, Path::new(""), &mut paths);
+
+        assert!(result.is_ok());
+        assert!(paths.contains(Path::new("root.txt")));
+        assert!(paths.contains(Path::new("nested")));
+        assert!(paths.contains(Path::new("nested/file.txt")));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn detects_added_and_removed_files() {
+        let root = temporary_directory();
+        let old = root.join("old");
+        let current = root.join("current");
+
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&current).unwrap();
+
+        fs::write(old.join("removed.txt"), "old").unwrap();
+        fs::write(current.join("added.txt"), "new").unwrap();
+
+        let changes = diff_configuration("test", &old, &current).unwrap();
+
+        assert_eq!(changes, 2);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn detects_modified_file_contents() {
+        let root = temporary_directory();
+        let old = root.join("old");
+        let current = root.join("current");
+
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&current).unwrap();
+
+        fs::write(old.join("config.txt"), "before\n").unwrap();
+        fs::write(current.join("config.txt"), "after\n").unwrap();
+
+        let changes = diff_configuration("test", &old, &current).unwrap();
+
+        assert_eq!(changes, 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detects_file_permission_changes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temporary_directory();
+        let old = root.join("old");
+        let current = root.join("current");
+
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&current).unwrap();
+
+        fs::write(old.join("script.sh"), "#!/bin/sh\n").unwrap();
+        fs::write(current.join("script.sh"), "#!/bin/sh\n").unwrap();
+
+        fs::set_permissions(old.join("script.sh"), fs::Permissions::from_mode(0o644)).unwrap();
+
+        fs::set_permissions(current.join("script.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+
+        let changes = diff_configuration("test", &old, &current).unwrap();
+
+        assert_eq!(changes, 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_follow_symlinks_during_traversal() {
+        use std::os::unix::fs::symlink;
+
+        let root = temporary_directory();
+        let outside = temporary_directory();
+
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), "outside").unwrap();
+
+        symlink(&outside, root.join("external-link")).unwrap();
+
+        let mut paths = BTreeSet::new();
+        collect_tree(&root, Path::new(""), &mut paths).unwrap();
+
+        assert!(paths.contains(Path::new("external-link")));
+        assert!(!paths.contains(Path::new("external-link/secret.txt")));
+
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detects_symlink_target_changes() {
+        use std::os::unix::fs::symlink;
+
+        let root = temporary_directory();
+        let old = root.join("old");
+        let current = root.join("current");
+
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&current).unwrap();
+
+        symlink("first-target", old.join("link")).unwrap();
+        symlink("second-target", current.join("link")).unwrap();
+
+        let changes = diff_configuration("test", &old, &current).unwrap();
+
+        assert_eq!(changes, 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -527,6 +1021,7 @@ fn main() -> Result<()> {
         Command::Status => status(),
         Command::Snapshot => create_snapshot(),
         Command::Snapshots => list_snapshots(),
+        Command::Diff { snapshot } => diff_snapshot(&snapshot),
         Command::Time { command } => match command {
             TimeCommand::Start { name } => time_start(name),
             TimeCommand::Stop => time_stop(),
