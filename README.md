@@ -499,3 +499,18 @@ Doctor checks tracked files and directories for missing or inaccessible
 paths, broken symlinks, and unsupported filesystem objects. It reports
 healthy paths and issues in a summary. It does not modify or repair
 configurations.
+
+## Activity history
+
+View a chronological timeline of saved snapshots and completed configuration
+work sessions:
+
+    dotpilot history
+
+Limit the number of displayed events:
+
+    dotpilot history --limit 10
+
+History combines existing snapshot manifests and completed work sessions.
+Events are displayed newest first. No additional tracking service or database
+is required.
