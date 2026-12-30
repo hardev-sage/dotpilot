@@ -958,6 +958,21 @@ fn restore_snapshot(snapshot: &str, yes: bool) -> Result<()> {
     }
 
     println!();
+    println!("Detailed change preview");
+    println!("=======================");
+
+    for (name, source, destination) in &restore_items {
+        println!();
+        let changes = diff_configuration(name, source, destination)?;
+
+        if changes == 0 {
+            println!("  No changes detected for '{name}'.");
+        } else {
+            println!("  {changes} change(s) detected for '{name}'.");
+        }
+    }
+
+    println!();
     println!("A safety snapshot will be created before restoration.");
 
     if !yes {
