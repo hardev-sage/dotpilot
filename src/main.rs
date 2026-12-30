@@ -1265,6 +1265,71 @@ mod diff_tests {
     }
 
     #[test]
+    fn staging_failure_preserves_existing_configuration() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+
+        let missing_source = root.join("missing-snapshot.txt");
+        let destination = root.join("current.txt");
+
+        fs::write(&destination, "original configuration").unwrap();
+
+        let result = replace_entry(&missing_source, &destination, 1001);
+
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read_to_string(&destination).unwrap(),
+            "original configuration"
+        );
+
+        assert!(
+            !root
+                .join(format!(".dotpilot-restore-{}-1001", std::process::id()))
+                .exists()
+        );
+
+        assert!(
+            !root
+                .join(format!(".dotpilot-backup-{}-1001", std::process::id()))
+                .exists()
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn missing_destination_cleans_staged_copy() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+
+        let source = root.join("snapshot.txt");
+        let destination = root.join("missing-current.txt");
+
+        fs::write(&source, "snapshot content").unwrap();
+
+        let result = replace_entry(&source, &destination, 1002);
+
+        assert!(result.is_err());
+        assert!(!destination.exists());
+
+        assert!(
+            !root
+                .join(format!(".dotpilot-restore-{}-1002", std::process::id()))
+                .exists()
+        );
+
+        assert!(
+            !root
+                .join(format!(".dotpilot-backup-{}-1002", std::process::id()))
+                .exists()
+        );
+
+        assert_eq!(fs::read_to_string(&source).unwrap(), "snapshot content");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn safely_replaces_an_entry_in_temporary_directory() {
         let root = temporary_directory();
         fs::create_dir_all(&root).unwrap();
