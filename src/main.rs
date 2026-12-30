@@ -42,6 +42,13 @@ enum Command {
     /// Compare a saved snapshot against current configurations.
     Diff { snapshot: String },
 
+    /// Restore configurations from a saved snapshot.
+    Restore {
+        snapshot: String,
+        #[arg(long)]
+        yes: bool,
+    },
+
     /// Manage dotfile time tracking.
     Time {
         #[command(subcommand)]
@@ -766,6 +773,237 @@ fn diff_configuration(name: &str, snapshot_root: &Path, current_root: &Path) -> 
     Ok(changes)
 }
 
+fn remove_entry(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+
+    if metadata.file_type().is_dir() {
+        fs::remove_dir_all(path)?;
+    } else {
+        fs::remove_file(path)?;
+    }
+
+    Ok(())
+}
+
+fn validate_stored_entry(snapshot_dir: &Path, relative: &Path) -> Result<PathBuf> {
+    let components: Vec<_> = relative.components().collect();
+
+    if components.is_empty()
+        || components
+            .iter()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        bail!("Unsafe stored path in snapshot: {}", relative.display());
+    }
+
+    let mut current = snapshot_dir.to_path_buf();
+
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+
+        let metadata = fs::symlink_metadata(&current)
+            .with_context(|| format!("Missing snapshot entry: {}", current.display()))?;
+
+        if index + 1 < components.len()
+            && (!metadata.file_type().is_dir() || metadata.file_type().is_symlink())
+        {
+            bail!("Unsafe directory in snapshot path: {}", current.display());
+        }
+    }
+
+    Ok(current)
+}
+
+fn replace_entry(source: &Path, destination: &Path, index: usize) -> Result<()> {
+    let parent = destination
+        .parent()
+        .context("Tracked configuration has no parent directory")?;
+
+    if !parent.is_dir() {
+        bail!("Destination parent does not exist: {}", parent.display());
+    }
+
+    let suffix = format!("{}-{index}", std::process::id());
+    let staged = parent.join(format!(".dotpilot-restore-{suffix}"));
+    let backup = parent.join(format!(".dotpilot-backup-{suffix}"));
+
+    if staged.exists()
+        || fs::symlink_metadata(&staged).is_ok()
+        || backup.exists()
+        || fs::symlink_metadata(&backup).is_ok()
+    {
+        bail!("Temporary restore path already exists. Refusing to overwrite it.");
+    }
+
+    copy_entry(source, &staged)
+        .with_context(|| format!("Could not stage {}", destination.display()))?;
+
+    if let Err(error) = fs::rename(destination, &backup) {
+        let _ = remove_entry(&staged);
+        return Err(error).with_context(|| {
+            format!(
+                "Could not preserve existing configuration {}",
+                destination.display()
+            )
+        });
+    }
+
+    if let Err(error) = fs::rename(&staged, destination) {
+        let rollback = fs::rename(&backup, destination);
+        let _ = remove_entry(&staged);
+
+        if let Err(rollback_error) = rollback {
+            bail!(
+                "Restore failed for {}: {error}. Automatic rollback also failed: {rollback_error}. Original entry remains at {}",
+                destination.display(),
+                backup.display()
+            );
+        }
+
+        return Err(error).with_context(|| {
+            format!(
+                "Could not install restored configuration {}",
+                destination.display()
+            )
+        });
+    }
+
+    if let Err(error) = remove_entry(&backup) {
+        eprintln!(
+            "Warning: restored successfully, but temporary backup remains at {}: {error}",
+            backup.display()
+        );
+    }
+
+    Ok(())
+}
+
+fn restore_snapshot(snapshot: &str, yes: bool) -> Result<()> {
+    let snapshot_dir = resolve_snapshot(snapshot)?;
+    let manifest_path = snapshot_dir.join("manifest.json");
+
+    let contents =
+        fs::read_to_string(&manifest_path).context("Could not read snapshot manifest")?;
+
+    let manifest: SnapshotManifest =
+        serde_json::from_str(&contents).context("Snapshot manifest is invalid")?;
+
+    let state = load_state()?;
+
+    if state.tracked.is_empty() {
+        bail!("No configurations are currently tracked.");
+    }
+
+    let mut restore_items = Vec::new();
+
+    // Validate every source and destination before asking for confirmation.
+    for tracked in &state.tracked {
+        let saved = manifest
+            .entries
+            .iter()
+            .find(|entry| entry.name == tracked.name)
+            .with_context(|| {
+                format!(
+                    "Configuration '{}' is absent from this snapshot.",
+                    tracked.name
+                )
+            })?;
+
+        if saved.original_path != tracked.path {
+            bail!(
+                "Path mismatch for '{}'. Snapshot: {}; current: {}. Refusing restoration.",
+                tracked.name,
+                saved.original_path.display(),
+                tracked.path.display()
+            );
+        }
+
+        let source = validate_stored_entry(&snapshot_dir, &saved.stored_path)?;
+
+        let metadata = fs::symlink_metadata(&tracked.path).with_context(|| {
+            format!(
+                "Current configuration '{}' is missing: {}",
+                tracked.name,
+                tracked.path.display()
+            )
+        })?;
+
+        if !(metadata.file_type().is_file()
+            || metadata.file_type().is_dir()
+            || metadata.file_type().is_symlink())
+        {
+            bail!("Unsupported destination for '{}'.", tracked.name);
+        }
+
+        let parent = tracked
+            .path
+            .parent()
+            .context("Tracked path has no parent directory")?;
+
+        if !parent.is_dir() {
+            bail!("Destination parent does not exist: {}", parent.display());
+        }
+
+        restore_items.push((tracked.name.clone(), source, tracked.path.clone()));
+    }
+
+    println!("DotPilot restore preview");
+    println!("Snapshot: {}", manifest.id);
+    println!("Created:  {}", manifest.created_at.to_rfc3339());
+    println!();
+    println!("The following configurations will be replaced:");
+
+    for (name, _, destination) in &restore_items {
+        println!("  {} -> {}", name, destination.display());
+    }
+
+    println!();
+    println!("A safety snapshot will be created before restoration.");
+
+    if !yes {
+        println!();
+        print!("Proceed with restoration? Type 'restore' to confirm: ");
+        use std::io::{self, Write};
+        io::stdout().flush()?;
+
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+
+        if answer.trim() != "restore" {
+            println!("Restoration cancelled. No configuration was changed.");
+            return Ok(());
+        }
+    }
+
+    println!();
+    println!("Creating safety snapshot...");
+    create_snapshot()?;
+
+    let safety_dir = resolve_snapshot("latest")?;
+    let safety_manifest: SnapshotManifest =
+        serde_json::from_slice(&fs::read(safety_dir.join("manifest.json"))?)?;
+
+    println!("Safety snapshot: {}", safety_manifest.id);
+    println!();
+
+    for (index, (name, source, destination)) in restore_items.iter().enumerate() {
+        replace_entry(source, destination, index).with_context(|| {
+            format!(
+                "Could not restore '{}'. Safety snapshot '{}' is available for recovery.",
+                name, safety_manifest.id
+            )
+        })?;
+
+        println!("Restored: {name}");
+    }
+
+    println!();
+    println!("Restoration completed.");
+    println!("Safety snapshot retained: {}", safety_manifest.id);
+
+    Ok(())
+}
+
 fn diff_snapshot(snapshot: &str) -> Result<()> {
     let snapshot_dir = resolve_snapshot(snapshot)?;
     let manifest_path = snapshot_dir.join("manifest.json");
@@ -1010,6 +1248,33 @@ mod diff_tests {
         assert_eq!(changes, 1);
         fs::remove_dir_all(&root).unwrap();
     }
+
+    #[test]
+    fn safely_replaces_an_entry_in_temporary_directory() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+
+        let source = root.join("snapshot.txt");
+        let destination = root.join("current.txt");
+
+        fs::write(&source, "snapshot content").unwrap();
+        fs::write(&destination, "current content").unwrap();
+
+        replace_entry(&source, &destination, 999).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&destination).unwrap(),
+            "snapshot content"
+        );
+
+        assert!(
+            !root
+                .join(format!(".dotpilot-backup-{}-999", std::process::id()))
+                .exists()
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
 
 fn main() -> Result<()> {
@@ -1022,6 +1287,7 @@ fn main() -> Result<()> {
         Command::Snapshot => create_snapshot(),
         Command::Snapshots => list_snapshots(),
         Command::Diff { snapshot } => diff_snapshot(&snapshot),
+        Command::Restore { snapshot, yes } => restore_snapshot(&snapshot, yes),
         Command::Time { command } => match command {
             TimeCommand::Start { name } => time_start(name),
             TimeCommand::Stop => time_stop(),
