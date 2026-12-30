@@ -33,6 +33,9 @@ enum Command {
     /// Show tracked configurations.
     Status,
 
+    /// Diagnose tracked configuration paths without modifying them.
+    Doctor,
+
     /// Create a snapshot of all registered configurations.
     Snapshot,
 
@@ -1355,6 +1358,135 @@ mod diff_tests {
 
         fs::remove_dir_all(&root).unwrap();
     }
+    #[test]
+    fn doctor_accepts_readable_file() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+
+        let file = root.join("config.toml");
+        fs::write(&file, "theme = \"dark\"\n").unwrap();
+
+        assert!(diagnose_path(&file).is_ok());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn doctor_reports_missing_path() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+
+        let missing = root.join("missing.conf");
+        let result = diagnose_path(&missing);
+
+        assert!(result.unwrap_err().contains("missing or inaccessible"));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_detects_broken_symlink() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+
+        let link = root.join("broken-link");
+        symlink(root.join("does-not-exist"), &link).unwrap();
+
+        let result = diagnose_path(&link);
+
+        assert!(result.unwrap_err().contains("broken symlink"));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn doctor_accepts_readable_directory() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+
+        assert!(diagnose_path(&root).is_ok());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+fn diagnose_path(path: &Path) -> std::result::Result<(), String> {
+    let link_metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("missing or inaccessible path: {error}"))?;
+
+    let metadata = fs::metadata(path).map_err(|error| {
+        if link_metadata.file_type().is_symlink() {
+            format!("broken symlink: {error}")
+        } else {
+            format!("cannot inspect path: {error}")
+        }
+    })?;
+
+    if metadata.is_file() {
+        fs::File::open(path).map_err(|error| format!("unreadable file: {error}"))?;
+        return Ok(());
+    }
+
+    if metadata.is_dir() {
+        let mut entries =
+            fs::read_dir(path).map_err(|error| format!("unreadable directory: {error}"))?;
+
+        if let Some(entry) = entries.next() {
+            entry.map_err(|error| format!("cannot read directory entry: {error}"))?;
+        }
+
+        return Ok(());
+    }
+
+    Err("unsupported filesystem object".to_string())
+}
+
+fn doctor() -> Result<()> {
+    let state = load_state()?;
+
+    println!("DotPilot Doctor");
+    println!("===============");
+    println!();
+
+    if state.tracked.is_empty() {
+        println!("No configurations are tracked yet.");
+        println!("Use `dotpilot track <path>` to register one.");
+        return Ok(());
+    }
+
+    let mut healthy = 0usize;
+    let mut issues = 0usize;
+
+    for tracked in &state.tracked {
+        match diagnose_path(&tracked.path) {
+            Ok(()) => {
+                healthy += 1;
+                println!("[OK]    {} ({})", tracked.name, tracked.path.display());
+            }
+            Err(reason) => {
+                issues += 1;
+                println!("[ISSUE] {} ({})", tracked.name, tracked.path.display());
+                println!("        {reason}");
+            }
+        }
+    }
+
+    println!();
+    println!("========== SUMMARY ==========");
+    println!("Tracked configurations: {}", state.tracked.len());
+    println!("Healthy:                {healthy}");
+    println!("Issues:                 {issues}");
+
+    if issues == 0 {
+        println!();
+        println!("All tracked configurations look healthy.");
+    } else {
+        println!();
+        println!("Some configurations need attention.");
+    }
+
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -1364,6 +1496,7 @@ fn main() -> Result<()> {
         Command::Init => initialize(),
         Command::Track { path, name } => track(path, name),
         Command::Status => status(),
+        Command::Doctor => doctor(),
         Command::Snapshot => create_snapshot(),
         Command::Snapshots => list_snapshots(),
         Command::Diff { snapshot } => diff_snapshot(&snapshot),
