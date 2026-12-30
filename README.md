@@ -435,3 +435,56 @@ When contributing, please prioritize:
 ## License
 
 A license has not yet been selected. Until one is added to the repository, the project should not be assumed to grant an open-source license.
+
+
+## Snapshot restoration
+
+DotPilot can restore tracked configurations from previously created snapshots.
+
+Before restoration, DotPilot:
+
+- Validates the snapshot entries and tracked destination paths.
+- Displays a detailed comparison of saved and current configurations.
+- Requests explicit confirmation (`restore`) unless `--yes` is supplied.
+- Creates a fresh safety snapshot of the current configurations.
+- Stages each restored entry before replacing its destination.
+- Attempts to roll back an individual replacement if installation fails.
+
+Usage:
+
+```bash
+# Preview and restore a saved snapshot
+dotpilot restore <snapshot>
+
+# Restore without the interactive confirmation
+dotpilot restore <snapshot> --yes
+
+# Restore the most recent snapshot
+dotpilot restore latest
+```
+
+The `--yes` option skips interactive confirmation, but does not skip safety snapshot creation.
+
+**Recovery note:** Each individual replacement has rollback protection. A restoration involving multiple tracked configurations is not currently an all-or-nothing transaction. If a later replacement fails, earlier successful replacements may remain in place. The safety snapshot is retained for recovery.
+
+## Testing
+
+The project includes tests for:
+
+- Text and binary snapshot differences.
+- Added and removed files.
+- Nested configuration files.
+- File permission changes.
+- Symbolic link target changes and safe traversal.
+- Successful configuration replacement.
+- Restore staging and destination failure handling.
+
+Run the test suite with:
+
+```bash
+cargo test
+```
+
+## License
+
+DotPilot is licensed under the MIT License. See [LICENSE](LICENSE) for details.
