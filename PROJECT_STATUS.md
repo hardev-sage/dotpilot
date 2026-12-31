@@ -639,7 +639,7 @@ The most meaningful near-term measure of progress is completion of the validatio
 
 - [ ] Arbitrary file and directory comparison
 - [ ] Safe symbolic-link support
-- [ ] Extensible format analyzers
+- [x] Extensible format analyzers
 - [ ] Improved security analysis
 - [ ] Improved performance analysis
 - [ ] Portable integration and regression tests

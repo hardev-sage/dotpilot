@@ -540,7 +540,7 @@ configuration.
 - Snapshot creation, comparison and guarded restoration.
 - Configuration profiles.
 - Read-only diagnostics and static configuration auditing.
-- Native validation for JSON, TOML, shell, Lua, YAML and systemd unit files.
+- Native validation for JSON, TOML, INI/desktop, shell, Lua, YAML and systemd unit files.
 - Validator diagnostics with bounded output.
 
 ### Remaining work
@@ -564,7 +564,7 @@ Validate supported configuration files without modifying them:
 
     dotpilot validate ~/.config
 
-The native validation engine currently supports JSON, TOML, shell, Lua, YAML and systemd unit files.
+The native validation engine currently supports JSON, TOML, INI/desktop, shell, Lua, YAML and systemd unit files.
 
 Validation depends on host-installed tools such as python3 (3.11+ for TOML via tomllib), bash, luac, yamllint and systemd-analyze.
 Missing validators are reported explicitly. Unsupported formats are not treated as validated.
