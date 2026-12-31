@@ -24,6 +24,9 @@ enum Command {
     /// Initialize local DotPilot storage.
     Init,
 
+    /// Edit a tracked configuration with automatic snapshot, timer, and validation.
+    Edit { name: String },
+
     /// Register a configuration path.
     Track {
         path: PathBuf,
@@ -416,6 +419,61 @@ fn initialize() -> Result<()> {
     output_info("Data directory:", &data_dir()?.display().to_string());
 
     Ok(())
+}
+
+fn resolve_editor_command() -> Vec<String> {
+    for var in ["DOTPILOT_EDITOR", "VISUAL", "EDITOR"] {
+        if let Ok(val) = std::env::var(var) {
+            let parts: Vec<String> = val.split_whitespace().map(str::to_owned).collect();
+            if !parts.is_empty() {
+                return parts;
+            }
+        }
+    }
+    vec!["vi".to_owned()]
+}
+
+fn edit_configuration(name: &str) -> Result<()> {
+    let state = load_state()?;
+    let target = state
+        .tracked
+        .iter()
+        .find(|item| item.name == name)
+        .map(|item| &item.path)
+        .ok_or_else(|| anyhow::anyhow!("Configuration '{name}' is not registered."))?
+        .clone();
+
+    if fs::symlink_metadata(&target).is_err() {
+        bail!("Tracked path does not exist: {}", target.display());
+    }
+
+    let editor = resolve_editor_command();
+    output_header("DOTPILOT EDIT", "SNAPSHOT, TIME, EDIT & VALIDATE");
+    output_info("Configuration:", name);
+    output_info("Target:", &target.display().to_string());
+    output_info("Editor:", &editor.join(" "));
+    println!();
+
+    create_snapshot()?;
+    println!();
+    time_start(name.to_owned())?;
+    println!();
+
+    let status = std::process::Command::new(&editor[0])
+        .args(&editor[1..])
+        .arg(&target)
+        .status()
+        .with_context(|| format!("Could not launch editor '{}'", editor[0]))?;
+
+    println!();
+    time_stop()?;
+
+    if !status.success() {
+        bail!("Editor exited with status {status}; timer stopped safely.");
+    }
+
+    println!();
+    validate_path(&target)
 }
 
 fn track(path: PathBuf, name: Option<String>) -> Result<()> {
@@ -2260,6 +2318,7 @@ fn main() -> Result<()> {
 
     match cli.command {
         Command::Init => initialize(),
+        Command::Edit { name } => edit_configuration(&name),
         Command::Track { path, name } => track(path, name),
         Command::Status => status(),
         Command::Doctor => doctor(),

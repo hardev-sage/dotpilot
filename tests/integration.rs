@@ -209,3 +209,44 @@ fn cli_preserves_symlinks_on_snapshot_and_restore_without_touching_external_targ
     assert_eq!(fs::read_link(&link).unwrap(), external);
     assert_eq!(fs::read_to_string(&external).unwrap(), "untouched-external");
 }
+
+#[cfg(unix)]
+#[test]
+fn cli_edit_snapshots_times_edits_and_validates() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let cfg = sb.configs.join("settings.json");
+    fs::write(&cfg, "{\"theme\":\"dark\"}\n").unwrap();
+
+    let fake_editor = sb.root.join("fake-editor.sh");
+    fs::write(
+        &fake_editor,
+        "#!/bin/sh\nprintf '{\"theme\":\"light\"}\n' > \"$1\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake_editor, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(sb.run(&["init"], None).status.success());
+    assert!(
+        sb.run(
+            &["track", cfg.to_str().unwrap(), "--name", "settings"],
+            None
+        )
+        .status
+        .success()
+    );
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_dotpilot"));
+    cmd.args(["edit", "settings"])
+        .env("XDG_DATA_HOME", &sb.data_home)
+        .env("DOTPILOT_EDITOR", &fake_editor)
+        .env("NO_COLOR", "1");
+    let out = cmd.output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), "{\"theme\":\"light\"}\n");
+
+    let snaps = String::from_utf8(sb.run(&["snapshots"], None).stdout).unwrap();
+    assert!(snaps.contains("Saved snapshots: 1"));
+    let report = String::from_utf8(sb.run(&["time", "report"], None).stdout).unwrap();
+    assert!(report.contains("settings: 0h 0m"));
+}
