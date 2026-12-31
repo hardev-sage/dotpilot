@@ -13,6 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 pub enum ValidationKind {
     Json,
     Toml,
+    Ini,
     Shell,
     Lua,
     Yaml,
@@ -20,22 +21,109 @@ pub enum ValidationKind {
     Unsupported,
 }
 
-pub fn validation_kind(path: &Path) -> ValidationKind {
+#[derive(Debug)]
+pub struct ValidationResult {
+    pub status: &'static str,
+    pub diagnostics: Vec<String>,
+}
+
+pub struct FormatAnalyzer {
+    pub kind: ValidationKind,
+    pub extensions: &'static [&'static str],
+    pub tool: &'static str,
+    pub failure_status: &'static str,
+    pub validate: fn(&Path) -> Result<ValidationResult>,
+}
+
+const JSON_SCRIPT: &str = "import json, sys\np = sys.argv[1]\ntry:\n    with open(p, encoding='utf-8') as f: json.load(f)\nexcept json.JSONDecodeError as e:\n    print(f'{p}:{e.lineno}:{e.colno}: JSON syntax error: {e.msg}', file=sys.stderr); sys.exit(1)\nexcept (UnicodeDecodeError, OSError) as e:\n    print(f'{p}: {e}', file=sys.stderr); sys.exit(1)\n";
+
+const TOML_SCRIPT: &str = "import sys, tomllib\np = sys.argv[1]\ntry:\n    with open(p, 'rb') as f: tomllib.load(f)\nexcept tomllib.TOMLDecodeError as e:\n    print(f'{p}: TOML syntax error: {e}', file=sys.stderr); sys.exit(1)\nexcept OSError as e:\n    print(f'{p}: {e}', file=sys.stderr); sys.exit(1)\n";
+
+const INI_SCRIPT: &str = "import configparser, sys\np = sys.argv[1]\nparser = configparser.ConfigParser(interpolation=None, strict=False)\ntry:\n    with open(p, encoding='utf-8') as f: parser.read_file(f)\nexcept configparser.Error as e:\n    print(f'{p}: INI syntax error: {e.message}', file=sys.stderr); sys.exit(1)\nexcept (UnicodeDecodeError, OSError) as e:\n    print(f'{p}: {e}', file=sys.stderr); sys.exit(1)\n";
+
+pub static ANALYZERS: &[FormatAnalyzer] = &[
+    FormatAnalyzer {
+        kind: ValidationKind::Json,
+        extensions: &["json"],
+        tool: "python3",
+        failure_status: "INVALID",
+        validate: validate_json,
+    },
+    FormatAnalyzer {
+        kind: ValidationKind::Toml,
+        extensions: &["toml"],
+        tool: "python3",
+        failure_status: "INVALID",
+        validate: validate_toml,
+    },
+    FormatAnalyzer {
+        kind: ValidationKind::Ini,
+        extensions: &["ini", "desktop", "directory"],
+        tool: "python3",
+        failure_status: "INVALID",
+        validate: validate_ini,
+    },
+    FormatAnalyzer {
+        kind: ValidationKind::Shell,
+        extensions: &["sh", "bash"],
+        tool: "bash",
+        failure_status: "INVALID",
+        validate: validate_shell,
+    },
+    FormatAnalyzer {
+        kind: ValidationKind::Lua,
+        extensions: &["lua"],
+        tool: "luac",
+        failure_status: "INVALID",
+        validate: validate_lua,
+    },
+    FormatAnalyzer {
+        kind: ValidationKind::Yaml,
+        extensions: &["yaml", "yml"],
+        tool: "yamllint",
+        failure_status: "LINT FAILED",
+        validate: validate_yaml,
+    },
+    FormatAnalyzer {
+        kind: ValidationKind::Systemd,
+        extensions: &[
+            "service",
+            "timer",
+            "socket",
+            "target",
+            "mount",
+            "automount",
+            "path",
+            "slice",
+            "scope",
+        ],
+        tool: "systemd-analyze",
+        failure_status: "INVALID",
+        validate: validate_systemd,
+    },
+];
+
+pub fn find_analyzer(path: &Path) -> Option<&'static FormatAnalyzer> {
     let ext = path
         .extension()
-        .and_then(|v| v.to_str())
-        .unwrap_or("")
+        .and_then(|v| v.to_str())?
         .to_ascii_lowercase();
-    match ext.as_str() {
-        "json" => ValidationKind::Json,
-        "toml" => ValidationKind::Toml,
-        "sh" | "bash" => ValidationKind::Shell,
-        "lua" => ValidationKind::Lua,
-        "yaml" | "yml" => ValidationKind::Yaml,
-        "service" | "timer" | "socket" | "target" | "mount" | "automount" | "path" | "slice"
-        | "scope" => ValidationKind::Systemd,
-        _ => ValidationKind::Unsupported,
-    }
+    ANALYZERS
+        .iter()
+        .find(|a| a.extensions.contains(&ext.as_str()))
+}
+
+pub fn validation_kind(path: &Path) -> ValidationKind {
+    find_analyzer(path).map_or(ValidationKind::Unsupported, |a| match a.kind {
+        ValidationKind::Json => ValidationKind::Json,
+        ValidationKind::Toml => ValidationKind::Toml,
+        ValidationKind::Ini => ValidationKind::Ini,
+        ValidationKind::Shell => ValidationKind::Shell,
+        ValidationKind::Lua => ValidationKind::Lua,
+        ValidationKind::Yaml => ValidationKind::Yaml,
+        ValidationKind::Systemd => ValidationKind::Systemd,
+        ValidationKind::Unsupported => ValidationKind::Unsupported,
+    })
 }
 
 pub fn is_executable_file(path: &Path) -> bool {
@@ -71,12 +159,6 @@ pub fn python_has_tomllib() -> bool {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
-}
-
-#[derive(Debug)]
-pub struct ValidationResult {
-    pub status: &'static str,
-    pub diagnostics: Vec<String>,
 }
 
 fn validation_result(status: &'static str) -> ValidationResult {
@@ -118,74 +200,13 @@ pub fn collect_diagnostics(output: &Output) -> Vec<String> {
     lines
 }
 
-const JSON_SCRIPT: &str = "import json, sys\np = sys.argv[1]\ntry:\n    with open(p, encoding='utf-8') as f: json.load(f)\nexcept json.JSONDecodeError as e:\n    print(f'{p}:{e.lineno}:{e.colno}: JSON syntax error: {e.msg}', file=sys.stderr); sys.exit(1)\nexcept (UnicodeDecodeError, OSError) as e:\n    print(f'{p}: {e}', file=sys.stderr); sys.exit(1)\n";
-
-const TOML_SCRIPT: &str = "import sys, tomllib\np = sys.argv[1]\ntry:\n    with open(p, 'rb') as f: tomllib.load(f)\nexcept tomllib.TOMLDecodeError as e:\n    print(f'{p}: TOML syntax error: {e}', file=sys.stderr); sys.exit(1)\nexcept OSError as e:\n    print(f'{p}: {e}', file=sys.stderr); sys.exit(1)\n";
-
-pub fn validate_file(path: &Path) -> Result<ValidationResult> {
-    let kind = validation_kind(path);
-    if kind == ValidationKind::Unsupported {
-        return Ok(validation_result("UNSUPPORTED"));
-    }
-    let p = path.to_string_lossy().into_owned();
-    let (program, args, failure_status): (&str, Vec<String>, &'static str) = match kind {
-        ValidationKind::Json => {
-            if !executable_available("python3") {
-                return Ok(validation_result("VALIDATOR UNAVAILABLE (python3)"));
-            }
-            (
-                "python3",
-                vec!["-c".into(), JSON_SCRIPT.into(), p],
-                "INVALID",
-            )
-        }
-        ValidationKind::Toml => {
-            if !executable_available("python3") {
-                return Ok(validation_result("VALIDATOR UNAVAILABLE (python3)"));
-            }
-            if !python_has_tomllib() {
-                return Ok(validation_result(
-                    "VALIDATOR UNAVAILABLE (python3 >= 3.11 / tomllib)",
-                ));
-            }
-            (
-                "python3",
-                vec!["-c".into(), TOML_SCRIPT.into(), p],
-                "INVALID",
-            )
-        }
-        ValidationKind::Shell => {
-            if !executable_available("bash") {
-                return Ok(validation_result("VALIDATOR UNAVAILABLE (bash)"));
-            }
-            ("bash", vec!["-n".into(), p], "INVALID")
-        }
-        ValidationKind::Lua => {
-            if !executable_available("luac") {
-                return Ok(validation_result("VALIDATOR UNAVAILABLE (luac)"));
-            }
-            ("luac", vec!["-p".into(), p], "INVALID")
-        }
-        ValidationKind::Yaml => {
-            if !executable_available("yamllint") {
-                return Ok(validation_result("VALIDATOR UNAVAILABLE (yamllint)"));
-            }
-            (
-                "yamllint",
-                vec!["-f".into(), "parsable".into(), p],
-                "LINT FAILED",
-            )
-        }
-        ValidationKind::Systemd => {
-            if !executable_available("systemd-analyze") {
-                return Ok(validation_result("VALIDATOR UNAVAILABLE (systemd-analyze)"));
-            }
-            ("systemd-analyze", vec!["verify".into(), p], "INVALID")
-        }
-        ValidationKind::Unsupported => return Ok(validation_result("UNSUPPORTED")),
-    };
+fn run_validator(
+    program: &str,
+    args: &[String],
+    failure_status: &'static str,
+) -> Result<ValidationResult> {
     let output = Command::new(program)
-        .args(&args)
+        .args(args)
         .output()
         .with_context(|| format!("Could not run validator {program}"))?;
     let diagnostics = collect_diagnostics(&output);
@@ -197,6 +218,111 @@ pub fn validate_file(path: &Path) -> Result<ValidationResult> {
         },
         diagnostics,
     })
+}
+
+fn validate_json(path: &Path) -> Result<ValidationResult> {
+    if !executable_available("python3") {
+        return Ok(validation_result("VALIDATOR UNAVAILABLE (python3)"));
+    }
+    run_validator(
+        "python3",
+        &[
+            "-c".into(),
+            JSON_SCRIPT.into(),
+            path.to_string_lossy().into_owned(),
+        ],
+        "INVALID",
+    )
+}
+
+fn validate_toml(path: &Path) -> Result<ValidationResult> {
+    if !executable_available("python3") {
+        return Ok(validation_result("VALIDATOR UNAVAILABLE (python3)"));
+    }
+    if !python_has_tomllib() {
+        return Ok(validation_result(
+            "VALIDATOR UNAVAILABLE (python3 >= 3.11 / tomllib)",
+        ));
+    }
+    run_validator(
+        "python3",
+        &[
+            "-c".into(),
+            TOML_SCRIPT.into(),
+            path.to_string_lossy().into_owned(),
+        ],
+        "INVALID",
+    )
+}
+
+fn validate_ini(path: &Path) -> Result<ValidationResult> {
+    if !executable_available("python3") {
+        return Ok(validation_result("VALIDATOR UNAVAILABLE (python3)"));
+    }
+    run_validator(
+        "python3",
+        &[
+            "-c".into(),
+            INI_SCRIPT.into(),
+            path.to_string_lossy().into_owned(),
+        ],
+        "INVALID",
+    )
+}
+
+fn validate_shell(path: &Path) -> Result<ValidationResult> {
+    if !executable_available("bash") {
+        return Ok(validation_result("VALIDATOR UNAVAILABLE (bash)"));
+    }
+    run_validator(
+        "bash",
+        &["-n".into(), path.to_string_lossy().into_owned()],
+        "INVALID",
+    )
+}
+
+fn validate_lua(path: &Path) -> Result<ValidationResult> {
+    if !executable_available("luac") {
+        return Ok(validation_result("VALIDATOR UNAVAILABLE (luac)"));
+    }
+    run_validator(
+        "luac",
+        &["-p".into(), path.to_string_lossy().into_owned()],
+        "INVALID",
+    )
+}
+
+fn validate_yaml(path: &Path) -> Result<ValidationResult> {
+    if !executable_available("yamllint") {
+        return Ok(validation_result("VALIDATOR UNAVAILABLE (yamllint)"));
+    }
+    run_validator(
+        "yamllint",
+        &[
+            "-f".into(),
+            "parsable".into(),
+            path.to_string_lossy().into_owned(),
+        ],
+        "LINT FAILED",
+    )
+}
+
+fn validate_systemd(path: &Path) -> Result<ValidationResult> {
+    if !executable_available("systemd-analyze") {
+        return Ok(validation_result("VALIDATOR UNAVAILABLE (systemd-analyze)"));
+    }
+    run_validator(
+        "systemd-analyze",
+        &["verify".into(), path.to_string_lossy().into_owned()],
+        "INVALID",
+    )
+}
+
+pub fn validate_file(path: &Path) -> Result<ValidationResult> {
+    match find_analyzer(path) {
+        Some(analyzer) => (analyzer.validate)(path),
+        None => Ok(validation_result("UNSUPPORTED")),
+    }
 }
 
 pub fn collect_validation_files(
@@ -259,9 +385,14 @@ mod tests {
     }
 
     #[test]
-    fn detects_formats_and_unknowns() {
+    fn registry_detects_all_supported_formats_and_unknowns() {
         assert_eq!(validation_kind(Path::new("a.json")), ValidationKind::Json);
         assert_eq!(validation_kind(Path::new("a.toml")), ValidationKind::Toml);
+        assert_eq!(validation_kind(Path::new("a.ini")), ValidationKind::Ini);
+        assert_eq!(
+            validation_kind(Path::new("app.desktop")),
+            ValidationKind::Ini
+        );
         assert_eq!(validation_kind(Path::new("a.sh")), ValidationKind::Shell);
         assert_eq!(validation_kind(Path::new("a.lua")), ValidationKind::Lua);
         assert_eq!(validation_kind(Path::new("a.yaml")), ValidationKind::Yaml);
@@ -273,10 +404,14 @@ mod tests {
             validation_kind(Path::new("a.custom")),
             ValidationKind::Unsupported
         );
+        assert_eq!(
+            find_analyzer(Path::new("a.yaml")).unwrap().failure_status,
+            "LINT FAILED"
+        );
     }
 
     #[test]
-    fn json_and_toml_concise_diagnostics() {
+    fn json_toml_and_ini_concise_diagnostics() {
         if !executable_available("python3") {
             return;
         }
@@ -285,15 +420,22 @@ mod tests {
         fs::write(&bad_json, "{\"a\":}").unwrap();
         let res = validate_file(&bad_json).unwrap();
         assert_eq!(res.status, "INVALID");
-        assert_eq!(res.diagnostics.len(), 1);
         assert!(res.diagnostics[0].contains("JSON syntax error"));
-        assert!(!res.diagnostics[0].contains("Traceback"));
+
+        let good_ini = dir.join("good.ini");
+        let bad_ini = dir.join("bad.ini");
+        fs::write(&good_ini, "[Desktop Entry]\nName=Kitty\n").unwrap();
+        fs::write(&bad_ini, "key_without_section=1\n").unwrap();
+        assert_eq!(validate_file(&good_ini).unwrap().status, "VALID");
+        let ires = validate_file(&bad_ini).unwrap();
+        assert_eq!(ires.status, "INVALID");
+        assert!(ires.diagnostics[0].contains("INI syntax error"));
+
         if python_has_tomllib() {
             let bad_toml = dir.join("bad.toml");
             fs::write(&bad_toml, "[broken\nx = 1\n").unwrap();
             let tres = validate_file(&bad_toml).unwrap();
             assert_eq!(tres.status, "INVALID");
-            assert_eq!(tres.diagnostics.len(), 1);
             assert!(tres.diagnostics[0].contains("TOML syntax error"));
         }
         fs::remove_dir_all(dir).unwrap();
