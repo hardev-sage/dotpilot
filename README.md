@@ -522,3 +522,45 @@ environment variable is set.
 
 The presentation layer does not modify the user's shell prompt or shell
 configuration.
+
+## Development Status
+
+**Current version:** 0.1.0
+**Current milestone:** Universal validation engine
+**Estimated overall progress:** 40%
+
+Progress is based on the planned project milestones, not code coverage.
+
+### Completed
+
+- [x] Core CLI and local state management
+- [x] Dotfile tracking
+- [x] Configuration work-time tracking
+- [x] Snapshot creation and listing
+- [x] Snapshot history
+- [x] Snapshot comparison
+- [x] Snapshot restoration
+- [x] Configuration profiles
+- [x] Read-only diagnostics
+- [x] Read-only static configuration auditing
+
+### In progress / remaining
+
+- [ ] Universal native configuration validation
+- [ ] Arbitrary file and directory comparison
+- [ ] Safe, controlled symbolic-link support
+- [ ] Extensible format-specific analyzers
+- [ ] Improved security analysis
+- [ ] Improved performance analysis
+- [ ] Portable integration and regression tests
+- [ ] CLI polish and comprehensive documentation
+- [ ] Release packaging and v1.0.0 readiness
+
+### Development principles
+
+- Distribution-independent and desktop-independent.
+- Read-only by default for inspection and validation.
+- Never execute arbitrary configuration files.
+- Never silently modify user configurations.
+- Test with disposable fixtures.
+- Report unsupported formats and missing validators honestly.
