@@ -58,11 +58,38 @@ enum Command {
         yes: bool,
     },
 
+    /// Manage configuration profiles.
+    Profile {
+        #[command(subcommand)]
+        command: ProfileCommand,
+    },
+
     /// Manage dotfile time tracking.
     Time {
         #[command(subcommand)]
         command: TimeCommand,
     },
+}
+
+#[derive(Subcommand)]
+enum ProfileCommand {
+    /// Create a configuration profile.
+    Create { name: String },
+
+    /// List configuration profiles.
+    List,
+
+    /// Show a profile and its tracked configurations.
+    Show { name: String },
+
+    /// Add a tracked configuration to a profile.
+    Add { name: String, tracked: String },
+
+    /// Remove a tracked configuration from a profile.
+    Remove { name: String, tracked: String },
+
+    /// Delete a configuration profile.
+    Delete { name: String },
 }
 
 #[derive(Subcommand)]
@@ -82,6 +109,14 @@ struct State {
     tracked: Vec<TrackedFile>,
     sessions: Vec<Session>,
     active: Option<ActiveSession>,
+    #[serde(default)]
+    profiles: Vec<Profile>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Profile {
+    name: String,
+    entries: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -157,6 +192,160 @@ fn save_state(state: &State) -> Result<()> {
     fs::write(&temporary, contents)?;
     fs::rename(&temporary, &path)?;
 
+    Ok(())
+}
+
+fn validate_profile_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        bail!(
+            "Profile names must be 1-64 characters and contain only letters, numbers, '.', '_' or '-'"
+        );
+    }
+
+    Ok(())
+}
+
+fn add_profile_entry(profile: &mut Profile, tracked_name: &str) -> Result<()> {
+    if profile.entries.iter().any(|entry| entry == tracked_name) {
+        bail!("'{tracked_name}' is already in profile '{}'", profile.name);
+    }
+
+    profile.entries.push(tracked_name.to_owned());
+    Ok(())
+}
+
+fn remove_profile_entry(profile: &mut Profile, tracked_name: &str) -> bool {
+    if let Some(index) = profile
+        .entries
+        .iter()
+        .position(|entry| entry == tracked_name)
+    {
+        profile.entries.remove(index);
+        true
+    } else {
+        false
+    }
+}
+
+fn profile_create(name: String) -> Result<()> {
+    validate_profile_name(&name)?;
+    let mut state = load_state()?;
+
+    if state.profiles.iter().any(|profile| profile.name == name) {
+        bail!("Profile '{name}' already exists");
+    }
+
+    state.profiles.push(Profile {
+        name: name.clone(),
+        entries: Vec::new(),
+    });
+
+    save_state(&state)?;
+    println!("Created profile: {name}");
+    Ok(())
+}
+
+fn profile_list() -> Result<()> {
+    let state = load_state()?;
+
+    if state.profiles.is_empty() {
+        println!("No profiles yet. Create one with: dotpilot profile create workstation");
+        return Ok(());
+    }
+
+    println!("Configuration profiles: {}\\n", state.profiles.len());
+
+    for profile in &state.profiles {
+        println!(
+            "{} ({} configurations)",
+            profile.name,
+            profile.entries.len()
+        );
+    }
+
+    Ok(())
+}
+
+fn profile_show(name: &str) -> Result<()> {
+    let state = load_state()?;
+    let profile = state
+        .profiles
+        .iter()
+        .find(|profile| profile.name == name)
+        .with_context(|| format!("Profile '{name}' does not exist"))?;
+
+    println!("Profile: {}", profile.name);
+    println!("Configurations: {}", profile.entries.len());
+
+    for entry in &profile.entries {
+        if let Some(tracked) = state.tracked.iter().find(|item| item.name == *entry) {
+            println!("  {} -> {}", entry, tracked.path.display());
+        } else {
+            println!("  {} [tracked configuration missing]", entry);
+        }
+    }
+
+    Ok(())
+}
+
+fn profile_add(name: &str, tracked_name: &str) -> Result<()> {
+    let mut state = load_state()?;
+
+    if !state.tracked.iter().any(|item| item.name == tracked_name) {
+        bail!("'{tracked_name}' is not tracked. Register it with 'dotpilot track' first.");
+    }
+
+    let profile = state
+        .profiles
+        .iter_mut()
+        .find(|profile| profile.name == name)
+        .with_context(|| format!("Profile '{name}' does not exist"))?;
+
+    add_profile_entry(profile, tracked_name)?;
+    save_state(&state)?;
+
+    println!("Added '{tracked_name}' to profile '{name}'");
+    Ok(())
+}
+
+fn profile_remove(name: &str, tracked_name: &str) -> Result<()> {
+    let mut state = load_state()?;
+
+    let profile = state
+        .profiles
+        .iter_mut()
+        .find(|profile| profile.name == name)
+        .with_context(|| format!("Profile '{name}' does not exist"))?;
+
+    if !remove_profile_entry(profile, tracked_name) {
+        bail!("'{tracked_name}' is not in profile '{name}'");
+    }
+
+    save_state(&state)?;
+    println!("Removed '{tracked_name}' from profile '{name}'");
+    Ok(())
+}
+
+fn profile_delete(name: &str) -> Result<()> {
+    let mut state = load_state()?;
+
+    let Some(index) = state
+        .profiles
+        .iter()
+        .position(|profile| profile.name == name)
+    else {
+        bail!("Profile '{name}' does not exist");
+    };
+
+    state.profiles.remove(index);
+    save_state(&state)?;
+
+    println!("Deleted profile: {name}");
     Ok(())
 }
 
@@ -1617,10 +1806,53 @@ fn main() -> Result<()> {
         Command::History { limit } => history(limit),
         Command::Diff { snapshot } => diff_snapshot(&snapshot),
         Command::Restore { snapshot, yes } => restore_snapshot(&snapshot, yes),
+        Command::Profile { command } => match command {
+            ProfileCommand::Create { name } => profile_create(name),
+            ProfileCommand::List => profile_list(),
+            ProfileCommand::Show { name } => profile_show(&name),
+            ProfileCommand::Add { name, tracked } => profile_add(&name, &tracked),
+            ProfileCommand::Remove { name, tracked } => profile_remove(&name, &tracked),
+            ProfileCommand::Delete { name } => profile_delete(&name),
+        },
         Command::Time { command } => match command {
             TimeCommand::Start { name } => time_start(name),
             TimeCommand::Stop => time_stop(),
             TimeCommand::Report => time_report(),
         },
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn profile_names_accept_portable_identifiers() {
+        assert!(validate_profile_name("workstation-2026").is_ok());
+        assert!(validate_profile_name("my_rice.v2").is_ok());
+        assert!(validate_profile_name("").is_err());
+        assert!(validate_profile_name("two words").is_err());
+        assert!(validate_profile_name("name/with/slash").is_err());
+    }
+
+    #[test]
+    fn profile_membership_rejects_duplicates_and_removes_entries() {
+        let mut profile = Profile {
+            name: "workstation".to_owned(),
+            entries: vec!["waybar".to_owned()],
+        };
+
+        assert!(add_profile_entry(&mut profile, "kitty").is_ok());
+        assert!(add_profile_entry(&mut profile, "kitty").is_err());
+        assert!(remove_profile_entry(&mut profile, "waybar"));
+        assert!(!remove_profile_entry(&mut profile, "missing"));
+        assert_eq!(profile.entries, vec!["kitty"]);
+    }
+
+    #[test]
+    fn old_state_without_profiles_deserializes() {
+        let json = r#"{"tracked":[],"sessions":[],"active":null}"#;
+        let state: State = serde_json::from_str(json).expect("legacy state should load");
+        assert!(state.profiles.is_empty());
     }
 }
