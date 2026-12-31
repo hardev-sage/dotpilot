@@ -1,7 +1,7 @@
 # DotPilot Project Tracker
 
-**Version:** 0.1.0  
-**Estimated completion:** 40%  
+**Version:** 0.1.0
+**Estimated completion:** Not formally estimated
 **Active milestone:** Validation reliability and broader format coverage
 
 ## Completed
@@ -22,7 +22,6 @@
 
 ## Remaining
 
-- [x] Initial native configuration validation engine
 - [ ] Arbitrary file and directory comparison
 - [ ] Safe symbolic-link support
 - [ ] Extensible format analyzers

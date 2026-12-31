@@ -557,3 +557,19 @@ missing validators are reported rather than treated as successfully validated.
 
 Progress is tracked in `PROJECT_STATUS.md`. Completion estimates are planning
 estimates, not measures of test coverage or release readiness.
+
+## Configuration validation
+
+Validate supported configuration files without modifying them:
+
+    dotpilot validate ~/.config
+
+The native validation engine currently supports JSON, TOML, shell, Lua, YAML and systemd unit files.
+
+Validation depends on host-installed tools such as python3, bash, luac, yamllint and systemd-analyze.
+Missing validators are reported explicitly. Unsupported formats are not treated as validated.
+
+Validator output is presented as bounded diagnostics.
+YAML lint failures may include style issues as well as syntax errors.
+
+Validation is read-only. Configuration files are not modified or executed.
