@@ -145,3 +145,27 @@ fn cli_snapshot_diff_restore_audit_and_validate() {
             .success()
     );
 }
+
+#[test]
+fn cli_diff_paths_compares_arbitrary_directories() {
+    let sb = Sandbox::new();
+    let left = sb.configs.join("left");
+    let right = sb.configs.join("right");
+    fs::create_dir_all(&left).unwrap();
+    fs::create_dir_all(&right).unwrap();
+    fs::write(left.join("theme.conf"), "color=dark\n").unwrap();
+    fs::write(right.join("theme.conf"), "color=light\n").unwrap();
+
+    let out = sb.run(
+        &[
+            "diff-paths",
+            left.to_str().unwrap(),
+            right.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("-color=dark") && stdout.contains("+color=light"));
+    assert!(stdout.contains("Changes detected: 1"));
+}

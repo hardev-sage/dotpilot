@@ -52,6 +52,9 @@ enum Command {
     /// Compare a saved snapshot against current configurations.
     Diff { snapshot: String },
 
+    /// Compare any two files or directories without modifying them.
+    DiffPaths { source: PathBuf, target: PathBuf },
+
     /// Audit a configuration tree without modifying or executing it.
     Audit {
         path: PathBuf,
@@ -1355,6 +1358,26 @@ fn restore_snapshot(snapshot: &str, yes: bool) -> Result<()> {
     Ok(())
 }
 
+fn diff_paths(source: &Path, target: &Path) -> Result<()> {
+    if fs::symlink_metadata(source).is_err() {
+        bail!("Source path does not exist: {}", source.display());
+    }
+    if fs::symlink_metadata(target).is_err() {
+        bail!("Target path does not exist: {}", target.display());
+    }
+    println!("DotPilot path comparison");
+    println!("Source: {}", source.display());
+    println!("Target: {}", target.display());
+    println!();
+    let changes = diff_configuration("comparison", source, target)?;
+    println!();
+    println!("Changes detected: {changes}");
+    if changes == 0 {
+        println!("Both paths match.");
+    }
+    Ok(())
+}
+
 fn diff_snapshot(snapshot: &str) -> Result<()> {
     let snapshot_dir = resolve_snapshot(snapshot)?;
     let manifest_path = snapshot_dir.join("manifest.json");
@@ -2208,6 +2231,7 @@ fn main() -> Result<()> {
         Command::Snapshots => list_snapshots(),
         Command::History { limit } => history(limit),
         Command::Diff { snapshot } => diff_snapshot(&snapshot),
+        Command::DiffPaths { source, target } => diff_paths(&source, &target),
         Command::Audit { path, profile } => audit_path(&path, &profile),
         Command::Validate { path } => validate_path(&path),
         Command::Restore { snapshot, yes } => restore_snapshot(&snapshot, yes),
