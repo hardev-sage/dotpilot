@@ -83,6 +83,12 @@ Application state and snapshots are stored locally in `~/.local/share/dotpilot/`
 
 ## Development & Testing
 
-Built with a minimal 7-crate Rust dependency set (`anyhow`, `chrono`, `clap`, `dirs`, `serde`, `serde_json`, `similar`). Run the full suite of 28 unit tests and 4 end-to-end B,ˆ[YÜ˜][Ûˆ\İÈÚ]‚‚ˆØ\™ÛÈ\İ‚ˆÈÈ›Ú™Xİİ]\È	ˆXÙ[œÙB‚İ\œ™[™\œÚ[ÛˆŒKŒÚ][ÛÜ™HÛÛ™šYİ\˜][ÛˆX[˜YÙ[Y[[YK]˜XÚÚ[™ËØY™]K]Y][™Ë[™˜[Y][ÛˆÛÜšÙ›İÜÈ[\[Y[Y[™™\šYšYYˆ™[XZ[š[™ÈÜİLŒHÛÜšÈ›Øİ\Ù\ÈÛˆ™[X\ÙHXÚØYÚ[™È
-UTˆÑĞ•RSÈØ\™ÛËYX˜
-H[™Ü[Û˜[Ú[ÛÛ\][ÛœËˆÙYH“Ò‘PÕÔÕUTË›Y›Üˆ]Z[Ë‚‚“XÙ[œÙY[™\ˆHRUXÙ[œÙKˆÙYHPÑS”ÑX‚
+Built with a minimal 7-crate Rust dependency set (`anyhow`, `chrono`, `clap`, `dirs`, `serde`, `serde_json`, `similar`). Run the full suite of 28 unit tests and 4 end-to-end CLI integration tests with:
+
+    cargo test
+
+## Project Status & License
+
+Current version `0.1.0` with all core configuration management, time-tracking, safety, auditing, and validation workflows implemented and verified. Remaining post-0.1 work focuses on release packaging (AUR `PKGBUILD` / `cargo-deb`) and optional shell completions. See `PROJECT_STATUS.md` for details.
+
+Licensed under the MIT License. See `LICENSE`.
