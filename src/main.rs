@@ -58,6 +58,9 @@ enum Command {
         profile: String,
     },
 
+    /// Validate configuration files using available native validators.
+    Validate { path: PathBuf },
+
     /// Restore configurations from a saved snapshot.
     Restore {
         snapshot: String,
@@ -2150,6 +2153,293 @@ fn audit_path(path: &Path, profile: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ValidationKind {
+    Json,
+    Toml,
+    Shell,
+    Lua,
+    Yaml,
+    Systemd,
+    Unsupported,
+}
+
+fn validation_kind(path: &Path) -> ValidationKind {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    match extension.as_str() {
+        "json" => ValidationKind::Json,
+        "toml" => ValidationKind::Toml,
+        "sh" | "bash" => ValidationKind::Shell,
+        "lua" => ValidationKind::Lua,
+        "yaml" | "yml" => ValidationKind::Yaml,
+        "service" | "timer" | "socket" | "target" | "mount" | "automount" | "path" | "slice"
+        | "scope" => ValidationKind::Systemd,
+        _ => ValidationKind::Unsupported,
+    }
+}
+
+fn executable_available(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|directory| {
+                let candidate = directory.join(name);
+                candidate.is_file()
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn validate_file(path: &Path) -> Result<&'static str> {
+    let kind = validation_kind(path);
+
+    if kind == ValidationKind::Unsupported {
+        return Ok("UNSUPPORTED");
+    }
+
+    let (program, args): (&str, Vec<String>) = match kind {
+        ValidationKind::Json => {
+            if !executable_available("python3") {
+                return Ok("VALIDATOR UNAVAILABLE (python3)");
+            }
+
+            (
+                "python3",
+                vec![
+                    "-c".into(),
+                    "import json,sys; json.load(open(sys.argv[1], encoding='utf-8'))".into(),
+                    path.to_string_lossy().into_owned(),
+                ],
+            )
+        }
+        ValidationKind::Toml => {
+            if !executable_available("python3") {
+                return Ok("VALIDATOR UNAVAILABLE (python3)");
+            }
+
+            (
+                "python3",
+                vec![
+                    "-c".into(),
+                    "import sys,tomllib; tomllib.load(open(sys.argv[1], 'rb'))".into(),
+                    path.to_string_lossy().into_owned(),
+                ],
+            )
+        }
+        ValidationKind::Shell => {
+            if !executable_available("bash") {
+                return Ok("VALIDATOR UNAVAILABLE (bash)");
+            }
+
+            (
+                "bash",
+                vec!["-n".into(), path.to_string_lossy().into_owned()],
+            )
+        }
+        ValidationKind::Lua => {
+            if !executable_available("luac") {
+                return Ok("VALIDATOR UNAVAILABLE (luac)");
+            }
+
+            (
+                "luac",
+                vec!["-p".into(), path.to_string_lossy().into_owned()],
+            )
+        }
+        ValidationKind::Yaml => {
+            if !executable_available("yamllint") {
+                return Ok("VALIDATOR UNAVAILABLE (yamllint)");
+            }
+
+            (
+                "yamllint",
+                vec![
+                    "-f".into(),
+                    "parsable".into(),
+                    path.to_string_lossy().into_owned(),
+                ],
+            )
+        }
+        ValidationKind::Systemd => {
+            if !executable_available("systemd-analyze") {
+                return Ok("VALIDATOR UNAVAILABLE (systemd-analyze)");
+            }
+
+            (
+                "systemd-analyze",
+                vec!["verify".into(), path.to_string_lossy().into_owned()],
+            )
+        }
+        ValidationKind::Unsupported => return Ok("UNSUPPORTED"),
+    };
+
+    let output = std::process::Command::new(program)
+        .args(&args)
+        .output()
+        .with_context(|| format!("Could not run validator {program}"))?;
+
+    if output.status.success() {
+        Ok("VALID")
+    } else {
+        Ok("INVALID")
+    }
+}
+
+fn collect_validation_files(
+    path: &Path,
+    files: &mut Vec<PathBuf>,
+    skipped: &mut usize,
+) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)
+        .with_context(|| format!("Could not inspect {}", path.display()))?;
+
+    if metadata.file_type().is_symlink() {
+        *skipped += 1;
+        return Ok(());
+    }
+
+    if metadata.is_file() {
+        files.push(path.to_path_buf());
+        return Ok(());
+    }
+
+    if !metadata.is_dir() {
+        *skipped += 1;
+        return Ok(());
+    }
+
+    let mut entries = fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
+
+    entries.sort_by_key(|entry| entry.file_name());
+
+    for entry in entries {
+        collect_validation_files(&entry.path(), files, skipped)?;
+    }
+
+    Ok(())
+}
+
+fn validate_path(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)
+        .with_context(|| format!("Could not inspect {}", path.display()))?;
+
+    if metadata.file_type().is_symlink() {
+        bail!("Validation target must not be a symbolic link.");
+    }
+
+    if !metadata.is_file() && !metadata.is_dir() {
+        bail!("Validation target must be a regular file or directory.");
+    }
+
+    let mut files = Vec::new();
+    let mut skipped = 0usize;
+
+    collect_validation_files(path, &mut files, &mut skipped)?;
+
+    let mut valid = 0usize;
+    let mut invalid = 0usize;
+    let mut unsupported = 0usize;
+    let mut unavailable = 0usize;
+
+    output_header("DOTPILOT VALIDATION", "NATIVE CONFIGURATION CHECKS");
+    output_info("Target:", &path.display().to_string());
+
+    for file in &files {
+        let result = validate_file(file)?;
+        let display = file.display().to_string();
+
+        println!();
+        println!("  [{result}] {display}");
+
+        match result {
+            "VALID" => valid += 1,
+            "INVALID" => invalid += 1,
+            "UNSUPPORTED" => unsupported += 1,
+            _ => unavailable += 1,
+        }
+    }
+
+    output_section("SUMMARY");
+    output_info("Files examined:", &files.len().to_string());
+    output_info("Valid:", &valid.to_string());
+    output_info("Invalid:", &invalid.to_string());
+    output_info("Unsupported:", &unsupported.to_string());
+    output_info("Validator unavailable:", &unavailable.to_string());
+    output_info("Skipped:", &skipped.to_string());
+
+    println!();
+    println!("  Validation does not modify configuration files.");
+    println!("  Unsupported formats are not considered validated.");
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+
+    #[test]
+    fn detects_supported_formats() {
+        assert_eq!(
+            validation_kind(Path::new("config.json")),
+            ValidationKind::Json
+        );
+        assert_eq!(
+            validation_kind(Path::new("config.toml")),
+            ValidationKind::Toml
+        );
+        assert_eq!(
+            validation_kind(Path::new("script.sh")),
+            ValidationKind::Shell
+        );
+        assert_eq!(
+            validation_kind(Path::new("config.lua")),
+            ValidationKind::Lua
+        );
+        assert_eq!(
+            validation_kind(Path::new("config.yaml")),
+            ValidationKind::Yaml
+        );
+        assert_eq!(
+            validation_kind(Path::new("example.service")),
+            ValidationKind::Systemd
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_extensions() {
+        assert_eq!(
+            validation_kind(Path::new("config.custom")),
+            ValidationKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn validates_json_fixture_when_python_is_available() {
+        if !executable_available("python3") {
+            return;
+        }
+
+        let directory =
+            std::env::temp_dir().join(format!("dotpilot-validation-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+
+        let file = directory.join("valid.json");
+        fs::write(&file, r#"{"name":"dotpilot","enabled":true}"#).unwrap();
+
+        assert_eq!(validate_file(&file).unwrap(), "VALID");
+
+        fs::write(&file, r#"{"name":}"#).unwrap();
+        assert_eq!(validate_file(&file).unwrap(), "INVALID");
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -2163,6 +2453,7 @@ fn main() -> Result<()> {
         Command::History { limit } => history(limit),
         Command::Diff { snapshot } => diff_snapshot(&snapshot),
         Command::Audit { path, profile } => audit_path(&path, &profile),
+        Command::Validate { path } => validate_path(&path),
         Command::Restore { snapshot, yes } => restore_snapshot(&snapshot, yes),
         Command::Profile { command } => match command {
             ProfileCommand::Create { name } => profile_create(name),
