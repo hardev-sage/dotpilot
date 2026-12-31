@@ -153,6 +153,43 @@ struct SnapshotEntry {
     stored_path: PathBuf,
 }
 
+// Terminal presentation layer. Respects NO_COLOR and redirected output.
+fn terminal_color(code: &str, value: &str) -> String {
+    use std::io::IsTerminal;
+
+    if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+        format!("\x1b[{code}m{value}\x1b[0m")
+    } else {
+        value.to_owned()
+    }
+}
+
+fn output_header(title: &str, subtitle: &str) {
+    let title = terminal_color("1;38;5;180", title);
+    let subtitle = terminal_color("2", subtitle);
+
+    println!();
+    println!("  {title}");
+    println!("  {subtitle}");
+    println!(
+        "  {}",
+        terminal_color("38;5;240", "────────────────────────────────────────")
+    );
+}
+
+fn output_success(message: &str) {
+    println!("  {} {message}", terminal_color("1;32", "✓"));
+}
+
+fn output_info(label: &str, value: &str) {
+    println!("  {} {}", terminal_color("38;5;180", label), value);
+}
+
+fn output_section(title: &str) {
+    println!();
+    println!("  {}", terminal_color("1;38;5;180", title));
+}
+
 fn data_dir() -> Result<PathBuf> {
     Ok(dirs::data_dir()
         .context("Could not locate your local data directory")?
@@ -360,8 +397,9 @@ fn initialize() -> Result<()> {
 
     fs::create_dir_all(snapshots_dir()?)?;
 
-    println!("DotPilot initialized.");
-    println!("Data: {}", data_dir()?.display());
+    output_header("DOTPILOT", "LINUX CONFIGURATION PLATFORM");
+    output_success("Initialized successfully");
+    output_info("Data directory:", &data_dir()?.display().to_string());
 
     Ok(())
 }
@@ -399,8 +437,8 @@ fn track(path: PathBuf, name: Option<String>) -> Result<()> {
 
     save_state(&state)?;
 
-    println!("Tracked: {resolved_name}");
-    println!("Path: {}", canonical.display());
+    output_success(&format!("Configuration tracked: {resolved_name}"));
+    output_info("Path:", &canonical.display().to_string());
 
     Ok(())
 }
@@ -466,8 +504,8 @@ fn time_start(name: String) -> Result<()> {
 
     save_state(&state)?;
 
-    println!("Timer started for '{name}'.");
-    println!("Started at: {}", started_at.to_rfc3339());
+    output_success(&format!("Timer started for '{name}'"));
+    output_info("Started at:", &started_at.to_rfc3339());
 
     Ok(())
 }
@@ -492,8 +530,8 @@ fn time_stop() -> Result<()> {
 
     save_state(&state)?;
 
-    println!("Timer stopped for '{}'.", active.name);
-    println!("Session duration: {}", format_duration(seconds));
+    output_success(&format!("Timer stopped for '{}'", active.name));
+    output_info("Session duration:", &format_duration(seconds));
 
     Ok(())
 }
@@ -666,8 +704,9 @@ fn create_snapshot() -> Result<()> {
 
     result?;
 
-    println!("\nSnapshot created: {id}");
-    println!("Location: {}", final_dir.display());
+    output_section("SNAPSHOT COMPLETE");
+    output_success(&format!("Snapshot created: {id}"));
+    output_info("Location:", &final_dir.display().to_string());
 
     Ok(())
 }

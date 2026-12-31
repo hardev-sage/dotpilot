@@ -513,4 +513,12 @@ Limit the number of displayed events:
 
 History combines existing snapshot manifests and completed work sessions.
 Events are displayed newest first. No additional tracking service or database
-is required.
+is required.\n\n## Terminal experience
+
+DotPilot uses a lightweight, dependency-free terminal presentation layer.
+Interactive terminals receive coloured status indicators and section headings.
+Colour is automatically disabled when output is redirected or the `NO_COLOR`
+environment variable is set.
+
+The presentation layer does not modify the user's shell prompt or shell
+configuration.
