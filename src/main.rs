@@ -1158,8 +1158,13 @@ fn replace_entry(source: &Path, destination: &Path, index: usize) -> Result<()> 
         .parent()
         .context("Tracked configuration has no parent directory")?;
 
-    if !parent.is_dir() {
-        bail!("Destination parent does not exist: {}", parent.display());
+    let parent_meta = fs::symlink_metadata(parent)
+        .with_context(|| format!("Destination parent does not exist: {}", parent.display()))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        bail!(
+            "Destination parent must be a real directory, not a symlink: {}",
+            parent.display()
+        );
     }
 
     let suffix = format!("{}-{index}", std::process::id());

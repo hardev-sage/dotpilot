@@ -169,3 +169,43 @@ fn cli_diff_paths_compares_arbitrary_directories() {
     assert!(stdout.contains("-color=dark") && stdout.contains("+color=light"));
     assert!(stdout.contains("Changes detected: 1"));
 }
+
+#[cfg(unix)]
+#[test]
+fn cli_preserves_symlinks_on_snapshot_and_restore_without_touching_external_target() {
+    use std::os::unix::fs::symlink;
+    let sb = Sandbox::new();
+    let external = sb.root.join("external-secret.txt");
+    fs::write(&external, "untouched-external").unwrap();
+
+    let cfg_dir = sb.configs.join("hypr");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    let link = cfg_dir.join("active-theme.conf");
+    symlink(&external, &link).unwrap();
+
+    assert!(sb.run(&["init"], None).status.success());
+    assert!(
+        sb.run(&["track", cfg_dir.to_str().unwrap()], None)
+            .status
+            .success()
+    );
+    assert!(sb.run(&["snapshot"], None).status.success());
+
+    // Repoint symlink to another target, then restore
+    fs::remove_file(&link).unwrap();
+    symlink(sb.root.join("other.conf"), &link).unwrap();
+    assert!(
+        sb.run(&["restore", "latest", "--yes"], None)
+            .status
+            .success()
+    );
+
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_link(&link).unwrap(), external);
+    assert_eq!(fs::read_to_string(&external).unwrap(), "untouched-external");
+}

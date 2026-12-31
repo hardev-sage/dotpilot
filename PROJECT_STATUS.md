@@ -638,7 +638,7 @@ The most meaningful near-term measure of progress is completion of the validatio
 ## Remaining
 
 - [x] Arbitrary file and directory comparison
-- [ ] Safe symbolic-link support
+- [x] Safe symbolic-link support
 - [x] Extensible format analyzers
 - [ ] Improved security analysis
 - [ ] Improved performance analysis
