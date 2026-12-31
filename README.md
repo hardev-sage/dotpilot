@@ -241,6 +241,21 @@ dotpilot time report
 | `dotpilot time stop` | Stop the active session |
 | `dotpilot time report` | Display accumulated tracked time |
 
+### Configuration management & analysis commands
+
+| Command | Description |
+| --- | --- |
+| `dotpilot snapshot` | Capture a timestamped snapshot of tracked configurations |
+| `dotpilot snapshots` | List saved snapshots |
+| `dotpilot diff <snapshot>` | Compare a saved snapshot against current configurations |
+| `dotpilot diff-paths <src> <dst>` | Compare any two files or directories without modifying them |
+| `dotpilot restore <snapshot> [--yes]` | Preview and restore a snapshot with safety backup |
+| `dotpilot profile <subcommand>` | Manage named configuration groups (`create`, `list`, `show`, `add`, `remove`, `delete`) |
+| `dotpilot doctor` | Inspect tracked paths for missing targets or broken symlinks |
+| `dotpilot history [--limit N]` | View chronological timeline of snapshots and work sessions |
+| `dotpilot audit [target]` | Run read-only static security and performance checks |
+| `dotpilot validate <target>` | Validate JSON, TOML, INI/desktop, shell, Lua, YAML, and systemd configs |
+
 Only one timer can be active at a time.
 
 A configuration must be registered before its timer can be started.
@@ -518,7 +533,9 @@ Limit the number of displayed events:
 
 History combines existing snapshot manifests and completed work sessions.
 Events are displayed newest first. No additional tracking service or database
-is required.\n\n## Terminal experience
+is required.
+
+## Terminal experience
 
 DotPilot uses a lightweight, dependency-free terminal presentation layer.
 Interactive terminals receive coloured status indicators and section headings.
@@ -543,14 +560,17 @@ configuration.
 - Native validation for JSON, TOML, INI/desktop, shell, Lua, YAML and systemd unit files.
 - Validator diagnostics with bounded output.
 
+### Implemented (recent additions)
+
+- Extensible format analyzer registry with INI/desktop file support.
+- End-to-end CLI integration tests using isolated `XDG_DATA_HOME` sandboxes.
+- Arbitrary file and directory comparison (`dotpilot diff-paths`).
+- Symbolic-link preservation and parent-symlink guards during restoration.
+- Expanded static audit checks for hardcoded secrets, `eval`, and sub-second polling.
+
 ### Remaining work
 
-- Broader format coverage and extensible analyzers.
-- More portable integration and regression tests.
-- More comprehensive security and performance analysis.
-- Arbitrary file and directory comparison.
-- Deliberate symbolic-link management.
-- Release packaging and 1.0 readiness.
+- Release packaging (`cargo deb` / AUR `PKGBUILD`) and 1.0.0 stabilization.
 
 Validation depends on external tools available on the host. Unsupported formats and
 missing validators are reported rather than treated as successfully validated.
