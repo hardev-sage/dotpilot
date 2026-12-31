@@ -640,8 +640,8 @@ The most meaningful near-term measure of progress is completion of the validatio
 - [x] Arbitrary file and directory comparison
 - [x] Safe symbolic-link support
 - [x] Extensible format analyzers
-- [ ] Improved security analysis
-- [ ] Improved performance analysis
+- [x] Improved security analysis
+- [x] Improved performance analysis
 - [x] Portable integration and regression tests
 - [ ] CLI polish and documentation maintenance
 - [ ] Release packaging

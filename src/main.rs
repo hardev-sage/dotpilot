@@ -1961,9 +1961,40 @@ fn audit_text(path: &str, contents: &str, profile: &str, findings: &mut Vec<Audi
                     "Check why elevated privileges are needed and whether they are necessary.",
                 );
             }
+
+            if lower.starts_with("eval ") || lower.contains("; eval ") {
+                add(
+                    "HIGH",
+                    "DYNAMIC EXECUTION",
+                    "Avoid eval on dynamic strings; use explicit commands or arrays instead.",
+                );
+            }
+
+            if ["api_key=", "secret_key=", "access_token=", "password="]
+                .iter()
+                .any(|k| lower.contains(k))
+                && !line.contains('$')
+            {
+                add(
+                    "HIGH",
+                    "HARDCODED SECRET",
+                    "Move credentials out of dotfiles into a secret manager or environment variable.",
+                );
+            }
         }
 
         if performance_checks {
+            if lower.contains("interval: 0.")
+                || lower.contains("interval = 0.")
+                || lower.contains("interval=0.")
+            {
+                add(
+                    "HIGH",
+                    "SUB-SECOND POLLING",
+                    "Avoid sub-second polling intervals to prevent excessive CPU wakeups.",
+                );
+            }
+
             if lower.contains("interval: 1")
                 || lower.contains("interval = 1")
                 || lower.contains("interval=1")
@@ -2322,6 +2353,26 @@ sudo systemctl restart example
         );
 
         assert!(!findings.iter().any(|f| f.category == "PATH OVERRIDE"));
+    }
+
+    #[test]
+    fn detects_secrets_eval_and_subsecond_polling() {
+        let mut findings = Vec::new();
+        audit_text(
+            "env.sh",
+            "eval \"$CMD\"\nAPI_KEY=\"sk-live-12345\"\nSAFE_KEY=\"$ENV_KEY\"\ninterval = 0.5\n",
+            "balanced",
+            &mut findings,
+        );
+        assert!(findings.iter().any(|f| f.category == "DYNAMIC EXECUTION"));
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.category == "HARDCODED SECRET")
+                .count(),
+            1
+        );
+        assert!(findings.iter().any(|f| f.category == "SUB-SECOND POLLING"));
     }
 
     #[test]
