@@ -566,7 +566,7 @@ Validate supported configuration files without modifying them:
 
 The native validation engine currently supports JSON, TOML, shell, Lua, YAML and systemd unit files.
 
-Validation depends on host-installed tools such as python3, bash, luac, yamllint and systemd-analyze.
+Validation depends on host-installed tools such as python3 (3.11+ for TOML via tomllib), bash, luac, yamllint and systemd-analyze.
 Missing validators are reported explicitly. Unsupported formats are not treated as validated.
 
 Validator output is presented as bounded diagnostics.

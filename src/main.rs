@@ -1,3 +1,4 @@
+mod validate;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use clap::{Parser, Subcommand};
@@ -2153,275 +2154,23 @@ fn audit_path(path: &Path, profile: &str) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum ValidationKind {
-    Json,
-    Toml,
-    Shell,
-    Lua,
-    Yaml,
-    Systemd,
-    Unsupported,
-}
-
-fn validation_kind(path: &Path) -> ValidationKind {
-    let extension = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    match extension.as_str() {
-        "json" => ValidationKind::Json,
-        "toml" => ValidationKind::Toml,
-        "sh" | "bash" => ValidationKind::Shell,
-        "lua" => ValidationKind::Lua,
-        "yaml" | "yml" => ValidationKind::Yaml,
-        "service" | "timer" | "socket" | "target" | "mount" | "automount" | "path" | "slice"
-        | "scope" => ValidationKind::Systemd,
-        _ => ValidationKind::Unsupported,
-    }
-}
-
-fn executable_available(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths).any(|directory| {
-                let candidate = directory.join(name);
-                candidate.is_file()
-            })
-        })
-        .unwrap_or(false)
-}
-
-#[derive(Debug)]
-struct ValidationResult {
-    status: &'static str,
-    diagnostics: Vec<String>,
-}
-
-fn validation_result(status: &'static str) -> ValidationResult {
-    ValidationResult {
-        status,
-        diagnostics: Vec::new(),
-    }
-}
-
-fn collect_diagnostics(output: &std::process::Output) -> Vec<String> {
-    let mut combined = String::new();
-
-    for bytes in [&output.stdout, &output.stderr] {
-        let text = String::from_utf8_lossy(bytes);
-        if !text.trim().is_empty() {
-            if !combined.is_empty() {
-                combined.push('\n');
-            }
-            combined.push_str(text.trim());
-        }
-    }
-
-    const MAX_DIAGNOSTIC_BYTES: usize = 4096;
-    const MAX_DIAGNOSTIC_LINES: usize = 12;
-
-    let truncated = combined.len() > MAX_DIAGNOSTIC_BYTES;
-    if truncated {
-        let mut boundary = MAX_DIAGNOSTIC_BYTES;
-        while !combined.is_char_boundary(boundary) {
-            boundary -= 1;
-        }
-        combined.truncate(boundary);
-    }
-
-    let mut lines: Vec<String> = combined
-        .lines()
-        .take(MAX_DIAGNOSTIC_LINES)
-        .map(|line| line.to_owned())
-        .collect();
-
-    if truncated || combined.lines().count() > MAX_DIAGNOSTIC_LINES {
-        lines.push("... diagnostics truncated".to_owned());
-    }
-
-    lines
-}
-
-fn validate_file(path: &Path) -> Result<ValidationResult> {
-    let kind = validation_kind(path);
-
-    if kind == ValidationKind::Unsupported {
-        return Ok(validation_result("UNSUPPORTED"));
-    }
-
-    let (program, args, failure_status): (&str, Vec<String>, &'static str) = match kind {
-        ValidationKind::Json => {
-            if !executable_available("python3") {
-                return Ok(validation_result("VALIDATOR UNAVAILABLE (python3)"));
-            }
-
-            (
-                "python3",
-                vec![
-                    "-c".into(),
-                    "import json,sys; json.load(open(sys.argv[1], encoding='utf-8'))".into(),
-                    path.to_string_lossy().into_owned(),
-                ],
-                "INVALID",
-            )
-        }
-        ValidationKind::Toml => {
-            if !executable_available("python3") {
-                return Ok(validation_result("VALIDATOR UNAVAILABLE (python3)"));
-            }
-
-            (
-                "python3",
-                vec![
-                    "-c".into(),
-                    "import sys,tomllib; tomllib.load(open(sys.argv[1], 'rb'))".into(),
-                    path.to_string_lossy().into_owned(),
-                ],
-                "INVALID",
-            )
-        }
-        ValidationKind::Shell => {
-            if !executable_available("bash") {
-                return Ok(validation_result("VALIDATOR UNAVAILABLE (bash)"));
-            }
-
-            (
-                "bash",
-                vec!["-n".into(), path.to_string_lossy().into_owned()],
-                "INVALID",
-            )
-        }
-        ValidationKind::Lua => {
-            if !executable_available("luac") {
-                return Ok(validation_result("VALIDATOR UNAVAILABLE (luac)"));
-            }
-
-            (
-                "luac",
-                vec!["-p".into(), path.to_string_lossy().into_owned()],
-                "INVALID",
-            )
-        }
-        ValidationKind::Yaml => {
-            if !executable_available("yamllint") {
-                return Ok(validation_result("VALIDATOR UNAVAILABLE (yamllint)"));
-            }
-
-            (
-                "yamllint",
-                vec![
-                    "-f".into(),
-                    "parsable".into(),
-                    path.to_string_lossy().into_owned(),
-                ],
-                "LINT FAILED",
-            )
-        }
-        ValidationKind::Systemd => {
-            if !executable_available("systemd-analyze") {
-                return Ok(validation_result("VALIDATOR UNAVAILABLE (systemd-analyze)"));
-            }
-
-            (
-                "systemd-analyze",
-                vec!["verify".into(), path.to_string_lossy().into_owned()],
-                "INVALID",
-            )
-        }
-        ValidationKind::Unsupported => return Ok(validation_result("UNSUPPORTED")),
-    };
-
-    let output = std::process::Command::new(program)
-        .args(&args)
-        .output()
-        .with_context(|| format!("Could not run validator {program}"))?;
-
-    let diagnostics = collect_diagnostics(&output);
-
-    Ok(ValidationResult {
-        status: if output.status.success() {
-            "VALID"
-        } else {
-            failure_status
-        },
-        diagnostics,
-    })
-}
-
-fn collect_validation_files(
-    path: &Path,
-    files: &mut Vec<PathBuf>,
-    skipped: &mut usize,
-) -> Result<()> {
-    let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("Could not inspect {}", path.display()))?;
-
-    if metadata.file_type().is_symlink() {
-        *skipped += 1;
-        return Ok(());
-    }
-
-    if metadata.is_file() {
-        files.push(path.to_path_buf());
-        return Ok(());
-    }
-
-    if !metadata.is_dir() {
-        *skipped += 1;
-        return Ok(());
-    }
-
-    let mut entries = fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
-
-    entries.sort_by_key(|entry| entry.file_name());
-
-    for entry in entries {
-        collect_validation_files(&entry.path(), files, skipped)?;
-    }
-
-    Ok(())
-}
-
 fn validate_path(path: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("Could not inspect {}", path.display()))?;
-
-    if metadata.file_type().is_symlink() {
-        bail!("Validation target must not be a symbolic link.");
-    }
-
-    if !metadata.is_file() && !metadata.is_dir() {
-        bail!("Validation target must be a regular file or directory.");
-    }
-
-    let mut files = Vec::new();
-    let mut skipped = 0usize;
-
-    collect_validation_files(path, &mut files, &mut skipped)?;
-
-    let mut valid = 0usize;
-    let mut invalid = 0usize;
-    let mut lint_failed = 0usize;
-    let mut unsupported = 0usize;
-    let mut unavailable = 0usize;
-
+    let (files, skipped) = validate::prepare_validation_target(path)?;
+    let (mut valid, mut invalid, mut lint_failed, mut unsupported, mut unavailable) =
+        (0, 0, 0, 0, 0);
     output_header("DOTPILOT VALIDATION", "NATIVE CONFIGURATION CHECKS");
     output_info("Target:", &path.display().to_string());
-
     for file in &files {
-        let result = validate_file(file)?;
-        let display = file.display().to_string();
-
-        println!();
-        println!("  [{}] {}", result.status, display);
-
+        let result = validate::validate_file(file)?;
+        println!(
+            "
+  [{}] {}",
+            result.status,
+            file.display()
+        );
         for diagnostic in &result.diagnostics {
             println!("      {diagnostic}");
         }
-
         match result.status {
             "VALID" => valid += 1,
             "INVALID" => invalid += 1,
@@ -2430,7 +2179,6 @@ fn validate_path(path: &Path) -> Result<()> {
             _ => unavailable += 1,
         }
     }
-
     output_section("SUMMARY");
     output_info("Files examined:", &files.len().to_string());
     output_info("Valid:", &valid.to_string());
@@ -2439,161 +2187,13 @@ fn validate_path(path: &Path) -> Result<()> {
     output_info("Unsupported:", &unsupported.to_string());
     output_info("Validator unavailable:", &unavailable.to_string());
     output_info("Skipped:", &skipped.to_string());
-
-    println!();
-    println!("  Validation does not modify configuration files.");
+    println!(
+        "
+  Validation does not modify configuration files."
+    );
     println!("  Unsupported formats are not considered validated.");
     println!("  YAML lint failures may include style issues, not only syntax errors.");
-
     Ok(())
-}
-
-#[cfg(test)]
-mod validation_tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn fixture_directory() -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-
-        let directory = std::env::temp_dir().join(format!(
-            "dotpilot-validation-{}-{unique}",
-            std::process::id()
-        ));
-
-        fs::create_dir_all(&directory).unwrap();
-        directory
-    }
-
-    #[test]
-    fn detects_supported_formats() {
-        assert_eq!(
-            validation_kind(Path::new("config.json")),
-            ValidationKind::Json
-        );
-        assert_eq!(
-            validation_kind(Path::new("config.toml")),
-            ValidationKind::Toml
-        );
-        assert_eq!(
-            validation_kind(Path::new("script.sh")),
-            ValidationKind::Shell
-        );
-        assert_eq!(
-            validation_kind(Path::new("config.lua")),
-            ValidationKind::Lua
-        );
-        assert_eq!(
-            validation_kind(Path::new("config.yaml")),
-            ValidationKind::Yaml
-        );
-        assert_eq!(
-            validation_kind(Path::new("example.service")),
-            ValidationKind::Systemd
-        );
-    }
-
-    #[test]
-    fn rejects_unknown_extensions() {
-        assert_eq!(
-            validation_kind(Path::new("config.custom")),
-            ValidationKind::Unsupported
-        );
-    }
-
-    #[test]
-    fn reports_json_parser_diagnostics_without_modifying_file() {
-        if !executable_available("python3") {
-            return;
-        }
-
-        let directory = fixture_directory();
-        let file = directory.join("broken.json");
-        let original = r#"{"name":}"#;
-        fs::write(&file, original).unwrap();
-
-        let result = validate_file(&file).unwrap();
-
-        assert_eq!(result.status, "INVALID");
-        assert!(!result.diagnostics.is_empty());
-        assert!(
-            result.diagnostics.iter().any(|line| {
-                line.contains("JSON") || line.contains("json") || line.contains("line")
-            }),
-            "Expected useful JSON parser diagnostics: {:?}",
-            result.diagnostics
-        );
-        assert_eq!(fs::read_to_string(&file).unwrap(), original);
-
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn reports_valid_json_without_diagnostics() {
-        if !executable_available("python3") {
-            return;
-        }
-
-        let directory = fixture_directory();
-        let file = directory.join("valid.json");
-        fs::write(&file, r#"{"name":"dotpilot","enabled":true}"#).unwrap();
-
-        let result = validate_file(&file).unwrap();
-
-        assert_eq!(result.status, "VALID");
-        assert!(result.diagnostics.is_empty());
-
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn reports_shell_syntax_errors_with_diagnostics() {
-        if !executable_available("bash") {
-            return;
-        }
-
-        let directory = fixture_directory();
-        let file = directory.join("broken.sh");
-        fs::write(&file, "if then\n  echo broken\nfi\n").unwrap();
-
-        let result = validate_file(&file).unwrap();
-
-        assert_eq!(result.status, "INVALID");
-        assert!(!result.diagnostics.is_empty());
-
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn unsupported_files_are_not_run() {
-        let directory = fixture_directory();
-        let file = directory.join("notes.custom");
-        fs::write(&file, "ordinary text").unwrap();
-
-        let result = validate_file(&file).unwrap();
-
-        assert_eq!(result.status, "UNSUPPORTED");
-        assert!(result.diagnostics.is_empty());
-
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn diagnostics_are_bounded() {
-        let output = std::process::Output {
-            status: std::process::ExitStatus::default(),
-            stdout: vec![b'x'; 10_000],
-            stderr: Vec::new(),
-        };
-
-        let diagnostics = collect_diagnostics(&output);
-
-        assert!(diagnostics.len() <= 13);
-        assert!(diagnostics.last().unwrap().contains("truncated"));
-    }
 }
 
 fn main() -> Result<()> {
