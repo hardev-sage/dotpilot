@@ -642,7 +642,7 @@ The most meaningful near-term measure of progress is completion of the validatio
 - [x] Extensible format analyzers
 - [ ] Improved security analysis
 - [ ] Improved performance analysis
-- [ ] Portable integration and regression tests
+- [x] Portable integration and regression tests
 - [ ] CLI polish and documentation maintenance
 - [ ] Release packaging
 - [ ] v1.0.0 readiness

@@ -1,1 +1,147 @@
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
+struct Sandbox {
+    root: PathBuf,
+    data_home: PathBuf,
+    configs: PathBuf,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dotpilot-it-{}-{nonce}", std::process::id()));
+        let data_home = root.join("data");
+        let configs = root.join("configs");
+        fs::create_dir_all(&data_home).unwrap();
+        fs::create_dir_all(&configs).unwrap();
+        Self {
+            root,
+            data_home,
+            configs,
+        }
+    }
+
+    fn run(&self, args: &[&str], stdin_input: Option<&str>) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_dotpilot"));
+        cmd.args(args)
+            .env("XDG_DATA_HOME", &self.data_home)
+            .env("NO_COLOR", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if stdin_input.is_some() {
+            cmd.stdin(Stdio::piped());
+        }
+        let mut child = cmd.spawn().unwrap();
+        if let Some(input) = stdin_input {
+            child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+        }
+        child.wait_with_output().unwrap()
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn cli_lifecycle_track_time_profiles_and_doctor() {
+    let sb = Sandbox::new();
+    let waybar = sb.configs.join("waybar");
+    fs::create_dir_all(&waybar).unwrap();
+    fs::write(waybar.join("config.json"), "{\"layer\":\"top\"}").unwrap();
+
+    assert!(sb.run(&["init"], None).status.success());
+    assert!(
+        sb.run(&["track", waybar.to_str().unwrap()], None)
+            .status
+            .success()
+    );
+
+    let status = String::from_utf8(sb.run(&["status"], None).stdout).unwrap();
+    assert!(status.contains("waybar [available]"));
+
+    assert!(sb.run(&["doctor"], None).status.success());
+    assert!(
+        sb.run(&["profile", "create", "rice"], None)
+            .status
+            .success()
+    );
+    assert!(
+        sb.run(&["profile", "add", "rice", "waybar"], None)
+            .status
+            .success()
+    );
+    let show = String::from_utf8(sb.run(&["profile", "show", "rice"], None).stdout).unwrap();
+    assert!(show.contains("waybar ->"));
+
+    assert!(sb.run(&["time", "start", "waybar"], None).status.success());
+    assert!(sb.run(&["time", "stop"], None).status.success());
+    let report = String::from_utf8(sb.run(&["time", "report"], None).stdout).unwrap();
+    assert!(report.contains("waybar: 0h 0m"));
+}
+
+#[test]
+fn cli_snapshot_diff_restore_audit_and_validate() {
+    let sb = Sandbox::new();
+    let cfg = sb.configs.join("app.ini");
+    fs::write(&cfg, "[General]\nmode=v1\n").unwrap();
+
+    assert!(sb.run(&["init"], None).status.success());
+    assert!(
+        sb.run(&["track", cfg.to_str().unwrap(), "--name", "app"], None)
+            .status
+            .success()
+    );
+    assert!(sb.run(&["snapshot"], None).status.success());
+
+    fs::write(&cfg, "[General]\nmode=v2\n").unwrap();
+    let diff = String::from_utf8(sb.run(&["diff", "latest"], None).stdout).unwrap();
+    assert!(diff.contains("-mode=v1") && diff.contains("+mode=v2"));
+
+    // Cancel restore when confirmation is not 'restore'
+    assert!(
+        sb.run(&["restore", "latest"], Some("no\n"))
+            .status
+            .success()
+    );
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), "[General]\nmode=v2\n");
+
+    // Confirm restore --yes and verify safety snapshot is created
+    assert!(
+        sb.run(&["restore", "latest", "--yes"], None)
+            .status
+            .success()
+    );
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), "[General]\nmode=v1\n");
+    let snaps = String::from_utf8(sb.run(&["snapshots"], None).stdout).unwrap();
+    assert!(snaps.contains("Saved snapshots: 2"));
+
+    let hist = String::from_utf8(sb.run(&["history", "--limit", "5"], None).stdout).unwrap();
+    assert!(hist.contains("SNAPSHOT"));
+    assert!(
+        sb.run(&["audit", sb.configs.to_str().unwrap()], None)
+            .status
+            .success()
+    );
+    assert!(
+        sb.run(&["validate", sb.configs.to_str().unwrap()], None)
+            .status
+            .success()
+    );
+}
