@@ -108,6 +108,11 @@ The initial implementation includes:
 | Configuration snapshots | Implemented |
 | Snapshot comparison | Implemented |
 | Safe restoration | Implemented |
+| Configuration profiles | Implemented |
+| Configuration diagnostics | Implemented |
+| Chronological activity history | Implemented |
+| Read-only configuration auditing | Implemented |
+| Native configuration validation | Implemented |
 
 ---
 
@@ -389,7 +394,7 @@ DotPilot is being developed incrementally.
 
 ### Time tracking improvements
 
-- [ ] Session history.
+- [x] Session history.
 - [ ] Daily and weekly reports.
 - [ ] Per-configuration statistics.
 - [ ] Better handling and recovery of interrupted sessions.
@@ -397,10 +402,10 @@ DotPilot is being developed incrementally.
 
 ### Developer experience
 
-- [ ] Improved command output.
+- [x] Improved command output.
 - [ ] Shell completion.
-- [ ] Configuration validation.
-- [ ] Expanded automated tests.
+- [x] Native configuration validation.
+- [x] Expanded automated unit tests.
 - [ ] Performance benchmarks on low-resource hardware.
 
 Features will be added only when they provide meaningful value without compromising the project's lightweight design.
@@ -409,11 +414,14 @@ Features will be added only when they provide meaningful value without compromis
 
 ## Project Status
 
-DotPilot is currently in early development.
+DotPilot is in active early development.
 
-The initial version focuses on configuration registration, status reporting and persistent time tracking.
+The current implementation includes configuration tracking, persistent time tracking,
+snapshots and restoration, profiles, diagnostics, static auditing, activity history
+and native configuration validation.
 
-Interfaces and internal implementation may evolve as the project develops.
+The project is not yet a stable 1.0 release. Interfaces and internal implementation
+may evolve as development continues.
 
 ---
 
@@ -432,9 +440,6 @@ When contributing, please prioritize:
 
 ---
 
-## License
-
-A license has not yet been selected. Until one is added to the repository, the project should not be assumed to grant an open-source license.
 
 
 ## Snapshot restoration
@@ -526,41 +531,29 @@ configuration.
 ## Development Status
 
 **Current version:** 0.1.0
-**Current milestone:** Universal validation engine
-**Estimated overall progress:** 40%
+**Current milestone:** Validation reliability and broader configuration coverage
 
-Progress is based on the planned project milestones, not code coverage.
+### Implemented
 
-### Completed
+- Core CLI, local state and configuration tracking.
+- Time tracking and chronological activity history.
+- Snapshot creation, comparison and guarded restoration.
+- Configuration profiles.
+- Read-only diagnostics and static configuration auditing.
+- Native validation for JSON, TOML, shell, Lua, YAML and systemd unit files.
+- Validator diagnostics with bounded output.
 
-- [x] Core CLI and local state management
-- [x] Dotfile tracking
-- [x] Configuration work-time tracking
-- [x] Snapshot creation and listing
-- [x] Snapshot history
-- [x] Snapshot comparison
-- [x] Snapshot restoration
-- [x] Configuration profiles
-- [x] Read-only diagnostics
-- [x] Read-only static configuration auditing
+### Remaining work
 
-### In progress / remaining
+- Broader format coverage and extensible analyzers.
+- More portable integration and regression tests.
+- More comprehensive security and performance analysis.
+- Arbitrary file and directory comparison.
+- Deliberate symbolic-link management.
+- Release packaging and 1.0 readiness.
 
-- [ ] Universal native configuration validation
-- [ ] Arbitrary file and directory comparison
-- [ ] Safe, controlled symbolic-link support
-- [ ] Extensible format-specific analyzers
-- [ ] Improved security analysis
-- [ ] Improved performance analysis
-- [ ] Portable integration and regression tests
-- [ ] CLI polish and comprehensive documentation
-- [ ] Release packaging and v1.0.0 readiness
+Validation depends on external tools available on the host. Unsupported formats and
+missing validators are reported rather than treated as successfully validated.
 
-### Development principles
-
-- Distribution-independent and desktop-independent.
-- Read-only by default for inspection and validation.
-- Never execute arbitrary configuration files.
-- Never silently modify user configurations.
-- Test with disposable fixtures.
-- Report unsupported formats and missing validators honestly.
+Progress is tracked in `PROJECT_STATUS.md`. Completion estimates are planning
+estimates, not measures of test coverage or release readiness.

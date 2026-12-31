@@ -2,7 +2,7 @@
 
 **Version:** 0.1.0  
 **Estimated completion:** 40%  
-**Active milestone:** Universal validation engine
+**Active milestone:** Validation reliability and broader format coverage
 
 ## Completed
 
@@ -16,17 +16,20 @@
 - [x] Configuration profiles
 - [x] Read-only diagnostics
 - [x] Static configuration auditing
+- [x] Native validation for JSON, TOML, shell, Lua, YAML and systemd
+- [x] Validator diagnostics and bounded output
+- [x] Regression tests for JSON and shell validation
 
 ## Remaining
 
-- [ ] Universal native validation engine
+- [x] Initial native configuration validation engine
 - [ ] Arbitrary file and directory comparison
 - [ ] Safe symbolic-link support
 - [ ] Extensible format analyzers
 - [ ] Improved security analysis
 - [ ] Improved performance analysis
 - [ ] Portable integration and regression tests
-- [ ] CLI polish and documentation
+- [ ] CLI polish and documentation maintenance
 - [ ] Release packaging
 - [ ] v1.0.0 readiness
 
